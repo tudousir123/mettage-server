@@ -1,0 +1,107 @@
+import { In, Repository } from 'typeorm';
+import { PostLikeEntity } from '../interactions/entities/post-like.entity';
+import { PetEntity } from '../pets/entities/pet.entity';
+import { PostPetLinkEntity } from './entities/post-pet-link.entity';
+import {
+  PostEntity,
+  PostMediaItem,
+  PostVisibility,
+} from './entities/post.entity';
+
+export interface HydratedPetSummary {
+  id: string;
+  ownerId: number;
+  nickname: string;
+  species: string;
+  breed: string;
+  gender: string;
+  avatarUrl: string | null;
+  avatarColorHex: string;
+}
+
+export interface HydratedPost {
+  id: string;
+  authorUserId: number;
+  authorPetId: string;
+  authorPet: HydratedPetSummary | null;
+  linkedPetIds: string[];
+  content: string;
+  mediaItems: PostMediaItem[];
+  visibility: PostVisibility;
+  locationTag: string;
+  likeCount: number;
+  commentCount: number;
+  isLiked: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export function toPetSummary(pet: PetEntity): HydratedPetSummary {
+  return {
+    id: pet.id,
+    ownerId: pet.ownerId,
+    nickname: pet.nickname,
+    species: pet.species,
+    breed: pet.breed,
+    gender: pet.gender,
+    avatarUrl: pet.avatarUrl,
+    avatarColorHex: pet.avatarColorHex,
+  };
+}
+
+export async function hydratePosts(options: {
+  posts: PostEntity[];
+  petRepo: Repository<PetEntity>;
+  linkRepo: Repository<PostPetLinkEntity>;
+  likeRepo: Repository<PostLikeEntity>;
+  viewerPetId?: string | null;
+}): Promise<HydratedPost[]> {
+  const { posts, petRepo, linkRepo, likeRepo, viewerPetId } = options;
+  if (posts.length === 0) {
+    return [];
+  }
+
+  const postIds = posts.map((p) => p.id);
+  const authorPetIds = Array.from(new Set(posts.map((p) => p.authorPetId)));
+
+  const [pets, links, likes] = await Promise.all([
+    petRepo.find({ where: { id: In(authorPetIds) } }),
+    linkRepo.find({ where: { postId: In(postIds) } }),
+    viewerPetId
+      ? likeRepo.find({
+          where: { postId: In(postIds), likerPetId: viewerPetId },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const petMap = new Map<string, HydratedPetSummary>();
+  for (const pet of pets) {
+    petMap.set(pet.id, toPetSummary(pet));
+  }
+
+  const linkMap = new Map<string, string[]>();
+  for (const link of links) {
+    const arr = linkMap.get(link.postId) ?? [];
+    arr.push(link.petId);
+    linkMap.set(link.postId, arr);
+  }
+
+  const likedPostSet = new Set(likes.map((l) => l.postId));
+
+  return posts.map((post) => ({
+    id: post.id,
+    authorUserId: post.authorUserId,
+    authorPetId: post.authorPetId,
+    authorPet: petMap.get(post.authorPetId) ?? null,
+    linkedPetIds: linkMap.get(post.id) ?? [],
+    content: post.content,
+    mediaItems: post.mediaItems ?? [],
+    visibility: post.visibility,
+    locationTag: post.locationTag,
+    likeCount: post.likeCount,
+    commentCount: post.commentCount,
+    isLiked: likedPostSet.has(post.id),
+    createdAt: post.createdAt,
+    updatedAt: post.updatedAt,
+  }));
+}

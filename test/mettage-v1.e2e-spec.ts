@@ -1,0 +1,539 @@
+process.env.DATABASE_NAME = 'mettage_test';
+process.env.FILE_DRIVER = 'local';
+
+import 'dotenv/config';
+import {
+  ClassSerializerInterceptor,
+  INestApplication,
+  ValidationPipe,
+  VersioningType,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { Test } from '@nestjs/testing';
+import { useContainer } from 'class-validator';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module';
+import { AllConfigType } from '../src/config/config.type';
+import { ResolvePromisesInterceptor } from '../src/utils/serializer.interceptor';
+import validationOptions from '../src/utils/validation-options';
+
+describe('Mettage V1 API (E2E)', () => {
+  let app: INestApplication;
+  let dataSource: DataSource;
+  let uploadedKeyToCleanup: string | null = null;
+
+  let userAToken: string;
+  let userARefreshToken: string;
+  let userAId: number;
+
+  let userBToken: string;
+  let userBId: number;
+
+  let petA1Id: string;
+  let petA2Id: string;
+  let petB1Id: string;
+
+  let publicPostId: string;
+  let privatePostId: string;
+  let postBId: string;
+
+  beforeAll(async () => {
+    const moduleRef = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleRef.createNestApplication();
+    useContainer(app.select(AppModule), { fallbackOnErrors: true });
+    const configService = app.get(ConfigService<AllConfigType>);
+
+    app.setGlobalPrefix(
+      configService.getOrThrow('app.apiPrefix', { infer: true }),
+      { exclude: ['/'] },
+    );
+    app.enableVersioning({ type: VersioningType.URI });
+    app.useGlobalPipes(new ValidationPipe(validationOptions));
+    app.useGlobalInterceptors(
+      new ResolvePromisesInterceptor(),
+      new ClassSerializerInterceptor(app.get(Reflector)),
+    );
+
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('Mettage API')
+      .setVersion('1.0')
+      .addBearerAuth()
+      .build();
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('docs', app, document);
+
+    await app.init();
+
+    dataSource = app.get(DataSource);
+    await dataSource.runMigrations();
+
+    await dataSource.query(`
+      TRUNCATE TABLE
+        "user_block",
+        "safety_report",
+        "comment",
+        "post_like",
+        "pet_follow",
+        "post_pet_link",
+        "post",
+        "pet",
+        "session",
+        "user"
+      RESTART IDENTITY CASCADE
+    `);
+
+    await dataSource.query(`
+      INSERT INTO "role" ("id", "name") VALUES (1, 'Admin'), (2, 'User')
+      ON CONFLICT ("id") DO NOTHING;
+    `);
+    await dataSource.query(`
+      INSERT INTO "status" ("id", "name") VALUES (1, 'Active'), (2, 'Inactive')
+      ON CONFLICT ("id") DO NOTHING;
+    `);
+  }, 30000);
+
+  afterAll(async () => {
+    if (uploadedKeyToCleanup) {
+      const target = path.resolve(
+        process.cwd(),
+        'files',
+        'media',
+        uploadedKeyToCleanup,
+      );
+      await fs.rm(target, { force: true }).catch(() => undefined);
+    }
+    if (app) {
+      await app.close();
+    }
+  });
+
+  it('should return 200 OK for health check and Swagger UI', async () => {
+    const healthRes = await request(app.getHttpServer())
+      .get('/api/v1/health')
+      .expect(200);
+    expect(healthRes.body).toEqual({
+      status: 'ok',
+      postgres: 'up',
+      redis: 'up',
+    });
+
+    await request(app.getHttpServer()).get('/docs').expect(200);
+  });
+
+  it('should support auth lifecycle: register, login, profile update, refresh rotation, and /users/me', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/email/register')
+      .send({
+        email: 'usera@mettage.test',
+        password: 'password123',
+        firstName: 'Xiaoman',
+        lastName: 'Lin',
+        displayName: '林小满',
+        region: 'CN',
+        locale: 'zh-Hans',
+      })
+      .expect(204);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/email/register')
+      .send({
+        email: 'userb@mettage.test',
+        password: 'password123',
+        firstName: 'Clara',
+        lastName: 'Weber',
+        displayName: 'Clara Weber',
+        region: 'EU',
+        locale: 'en',
+      })
+      .expect(204);
+
+    const loginA = await request(app.getHttpServer())
+      .post('/api/v1/auth/email/login')
+      .send({ email: 'usera@mettage.test', password: 'password123' })
+      .expect(200);
+
+    userAToken = loginA.body.token;
+    userARefreshToken = loginA.body.refreshToken;
+    userAId = loginA.body.user.id;
+    expect(loginA.body.user.displayName).toBe('林小满');
+    expect(loginA.body.user.handle).toMatch(/^@user_/);
+
+    const loginB = await request(app.getHttpServer())
+      .post('/api/v1/auth/email/login')
+      .send({ email: 'userb@mettage.test', password: 'password123' })
+      .expect(200);
+
+    userBToken = loginB.body.token;
+    userBId = loginB.body.user.id;
+
+    const patchRes = await request(app.getHttpServer())
+      .patch('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({ displayName: '林小满 · 上海', region: 'CN', locale: 'zh-Hans' })
+      .expect(200);
+    expect(patchRes.body.displayName).toBe('林小满 · 上海');
+
+    const refreshRes = await request(app.getHttpServer())
+      .post('/api/v1/auth/refresh')
+      .set('Authorization', `Bearer ${userARefreshToken}`)
+      .expect(200);
+    expect(refreshRes.body.token).toBeTruthy();
+    expect(refreshRes.body.refreshToken).toBeTruthy();
+    userAToken = refreshRes.body.token;
+    userARefreshToken = refreshRes.body.refreshToken;
+
+    const usersMeRes = await request(app.getHttpServer())
+      .get('/api/v1/users/me')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .expect(200);
+    expect(usersMeRes.body.id).toBe(userAId);
+    expect(Array.isArray(usersMeRes.body.pets)).toBe(true);
+  });
+
+  it('should support pets nickname-only creation, update, and cross-owner 403', async () => {
+    const createA1 = await request(app.getHttpServer())
+      .post('/api/v1/pets')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({ nickname: 'Mochi' })
+      .expect(201);
+    petA1Id = createA1.body.id;
+    expect(createA1.body.species).toBe('cat');
+
+    const createA2 = await request(app.getHttpServer())
+      .post('/api/v1/pets')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({ nickname: 'Baozi', species: 'dog', breed: 'Shiba Inu' })
+      .expect(201);
+    petA2Id = createA2.body.id;
+
+    const updateA1 = await request(app.getHttpServer())
+      .patch(`/api/v1/pets/${petA1Id}`)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({ breed: 'British Shorthair', bio: 'Window sunbather' })
+      .expect(200);
+    expect(updateA1.body.breed).toBe('British Shorthair');
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/pets/${petA1Id}`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ nickname: 'Hijacked' })
+      .expect(403);
+
+    const createB1 = await request(app.getHttpServer())
+      .post('/api/v1/pets')
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ nickname: 'Luna', species: 'cat', breed: 'Ragdoll' })
+      .expect(201);
+    petB1Id = createB1.body.id;
+  });
+
+  it('should enforce posts & privacy isolation: private posts hidden from guests and non-owners', async () => {
+    const pubRes = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({
+        authorPetId: petA1Id,
+        linkedPetIds: [petA1Id, petA2Id],
+        content: 'Mochi and Baozi sunny afternoon!',
+        visibility: 'public',
+        locationTag: 'Shanghai',
+        mediaItems: [
+          {
+            id: 'm1',
+            kind: 'preset',
+            value: 'sunny_nap',
+          },
+        ],
+      })
+      .expect(201);
+    publicPostId = pubRes.body.id;
+    expect(pubRes.body.linkedPetIds).toEqual(
+      expect.arrayContaining([petA1Id, petA2Id]),
+    );
+
+    const privRes = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({
+        authorPetId: petA1Id,
+        linkedPetIds: [petA1Id],
+        content: 'Private vet weight log: 4.3kg',
+        visibility: 'private',
+      })
+      .expect(201);
+    privatePostId = privRes.body.id;
+
+    // Owner sees both on timeline?visibility=all
+    const ownerTimeline = await request(app.getHttpServer())
+      .get(`/api/v1/pets/${petA1Id}/timeline?visibility=all`)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .expect(200);
+    expect(ownerTimeline.body.data.map((p: { id: string }) => p.id)).toEqual(
+      expect.arrayContaining([publicPostId, privatePostId]),
+    );
+
+    // Guest only sees public even when passing visibility=all
+    const guestTimeline = await request(app.getHttpServer())
+      .get(`/api/v1/pets/${petA1Id}/timeline?visibility=all`)
+      .expect(200);
+    expect(guestTimeline.body.data.map((p: { id: string }) => p.id)).toEqual([
+      publicPostId,
+    ]);
+
+    // User B only sees public even when passing visibility=private
+    const otherTimeline = await request(app.getHttpServer())
+      .get(`/api/v1/pets/${petA1Id}/timeline?visibility=private`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(otherTimeline.body.data.map((p: { id: string }) => p.id)).toEqual([
+      publicPostId,
+    ]);
+
+    // Direct detail on private post is forbidden for guest and User B
+    await request(app.getHttpServer())
+      .get(`/api/v1/posts/${privatePostId}`)
+      .expect(403);
+    await request(app.getHttpServer())
+      .get(`/api/v1/posts/${privatePostId}`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(403);
+  });
+
+  it('should unlink pet historically only from unlinked pet timeline', async () => {
+    await request(app.getHttpServer())
+      .delete(`/api/v1/posts/${publicPostId}/pets/${petA2Id}`)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .expect(204);
+
+    const pet2Timeline = await request(app.getHttpServer())
+      .get(`/api/v1/pets/${petA2Id}/timeline`)
+      .expect(200);
+    expect(pet2Timeline.body.data).toHaveLength(0);
+
+    const pet1Timeline = await request(app.getHttpServer())
+      .get(`/api/v1/pets/${petA1Id}/timeline`)
+      .expect(200);
+    expect(pet1Timeline.body.data.map((p: { id: string }) => p.id)).toContain(
+      publicPostId,
+    );
+  });
+
+  it('should handle interactions: like toggle, comment add/delete, follow toggle & self-follow 400', async () => {
+    const likeOn = await request(app.getHttpServer())
+      .post(`/api/v1/posts/${publicPostId}/like`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ petId: petB1Id })
+      .expect(200);
+    expect(likeOn.body).toEqual({ liked: true, likeCount: 1 });
+
+    const likeOff = await request(app.getHttpServer())
+      .post(`/api/v1/posts/${publicPostId}/like`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ petId: petB1Id })
+      .expect(200);
+    expect(likeOff.body).toEqual({ liked: false, likeCount: 0 });
+
+    const commentRes = await request(app.getHttpServer())
+      .post(`/api/v1/posts/${publicPostId}/comments`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ petId: petB1Id, content: 'Mochi looks so cozy!' })
+      .expect(201);
+    const commentId = commentRes.body.id;
+    expect(commentRes.body.authorPet.nickname).toBe('Luna');
+
+    const commentsList = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${publicPostId}/comments`)
+      .expect(200);
+    expect(commentsList.body.data).toHaveLength(1);
+
+    await request(app.getHttpServer())
+      .delete(`/api/v1/posts/${publicPostId}/comments/${commentId}`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(204);
+
+    const postDetail = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${publicPostId}`)
+      .expect(200);
+    expect(postDetail.body.commentCount).toBe(0);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/pets/${petB1Id}/follow`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ followerPetId: petB1Id })
+      .expect(400);
+
+    const followOn = await request(app.getHttpServer())
+      .post(`/api/v1/pets/${petA1Id}/follow`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ followerPetId: petB1Id })
+      .expect(200);
+    expect(followOn.body).toEqual({
+      following: true,
+      followerCount: 1,
+      followingCount: 1,
+    });
+  });
+
+  it('should paginate recommended feed, following feed, and filter discover by species', async () => {
+    const postBRes = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({
+        authorPetId: petB1Id,
+        content: 'Luna blanket burrito in Berlin',
+        visibility: 'public',
+      })
+      .expect(201);
+    postBId = postBRes.body.id;
+
+    const page1 = await request(app.getHttpServer())
+      .get('/api/v1/feed/recommended?limit=1')
+      .expect(200);
+    expect(page1.body.data).toHaveLength(1);
+    expect(page1.body.hasMore).toBe(true);
+    expect(page1.body.nextCursor).toBeTruthy();
+
+    const page2 = await request(app.getHttpServer())
+      .get(`/api/v1/feed/recommended?limit=1&cursor=${page1.body.nextCursor}`)
+      .expect(200);
+    expect(page2.body.data).toHaveLength(1);
+    expect(page2.body.data[0].id).not.toBe(page1.body.data[0].id);
+    const seenIds = [page1.body.data[0].id, page2.body.data[0].id];
+    expect(seenIds).not.toContain(privatePostId);
+
+    const followingFeed = await request(app.getHttpServer())
+      .get(`/api/v1/feed/following?petId=${petB1Id}`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(followingFeed.body.data.map((p: { id: string }) => p.id)).toEqual([
+      publicPostId,
+    ]);
+
+    const discoverRes = await request(app.getHttpServer())
+      .get('/api/v1/discover?species=cat&q=Mochi')
+      .expect(200);
+    expect(discoverRes.body.pets.map((p: { id: string }) => p.id)).toEqual([
+      petA1Id,
+    ]);
+    expect(
+      discoverRes.body.posts.data.map((p: { id: string }) => p.id),
+    ).toEqual([publicPostId]);
+  });
+
+  it('should record safety reports and immediately hide blocked user posts and comments', async () => {
+    const reportRes = await request(app.getHttpServer())
+      .post('/api/v1/safety/reports')
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({
+        targetType: 'post',
+        targetId: publicPostId,
+        reason: 'spam',
+        details: 'Test App Store moderation report',
+      })
+      .expect(201);
+    expect(reportRes.body.status).toBe('pending');
+
+    await request(app.getHttpServer())
+      .post('/api/v1/posts/' + postBId + '/comments')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({ petId: petA1Id, content: 'Comment from User A' })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/safety/blocks')
+      .set('Authorization', `Bearer ${userBToken}`)
+      .send({ blockedUserId: userAId })
+      .expect(201);
+
+    const feedAfterBlock = await request(app.getHttpServer())
+      .get('/api/v1/feed/recommended')
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(
+      feedAfterBlock.body.data.map((p: { id: string }) => p.id),
+    ).not.toContain(publicPostId);
+
+    const commentsAfterBlock = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${postBId}/comments`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(commentsAfterBlock.body.data).toHaveLength(0);
+
+    await request(app.getHttpServer())
+      .delete(`/api/v1/safety/blocks/${userAId}`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(204);
+
+    const feedAfterUnblock = await request(app.getHttpServer())
+      .get('/api/v1/feed/recommended')
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(
+      feedAfterUnblock.body.data.map((p: { id: string }) => p.id),
+    ).toContain(publicPostId);
+  });
+
+  it('should presign media upload and round-trip local upload', async () => {
+    const presignRes = await request(app.getHttpServer())
+      .post('/api/v1/media/presign')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({
+        fileName: 'test_photo.jpg',
+        mimeType: 'image/jpeg',
+        fileSize: 128,
+        scene: 'post',
+      })
+      .expect(200);
+
+    expect(presignRes.body.driver).toBe('local');
+    expect(presignRes.body.expiresIn).toBe(300);
+    uploadedKeyToCleanup = presignRes.body.objectKey;
+
+    const uploadPath = new URL(presignRes.body.uploadUrl).pathname;
+    const servePath = new URL(presignRes.body.cdnUrl).pathname;
+    const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    await request(app.getHttpServer())
+      .put(uploadPath)
+      .set('Content-Type', 'image/jpeg')
+      .send(fakeJpeg)
+      .expect(200);
+
+    const fetched = await request(app.getHttpServer())
+      .get(servePath)
+      .expect(200);
+    expect(Buffer.compare(fetched.body, fakeJpeg)).toBe(0);
+  });
+
+  it('should revoke sessions and hide user content on account deletion', async () => {
+    await request(app.getHttpServer())
+      .delete('/api/v1/users/me')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .expect(204);
+
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/refresh')
+      .set('Authorization', `Bearer ${userARefreshToken}`)
+      .expect(401);
+
+    const guestFeed = await request(app.getHttpServer())
+      .get('/api/v1/feed/recommended')
+      .expect(200);
+    expect(guestFeed.body.data.map((p: { id: string }) => p.id)).not.toContain(
+      publicPostId,
+    );
+    expect(guestFeed.body.data.map((p: { id: string }) => p.id)).toContain(
+      postBId,
+    );
+
+    expect(userBId).toBeGreaterThan(0);
+  });
+});
