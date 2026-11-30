@@ -5,10 +5,6 @@
 # and run TypeORM migrations for the freshly-generated entities before the API boots.
 # That extra step lives in test/generators/startup.relational.test.sh, mounted into
 # the api service below.
-#
-# There is intentionally no docker-compose.generators-document.test.yaml — the document
-# variant reuses docker-compose.document.test.yaml as-is, because Mongoose creates
-# collections lazily on first write and needs no migration step.
 services:
   postgres:
     image: postgres:17.9-alpine

@@ -4,10 +4,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Repository, SelectQueryBuilder } from 'typeorm';
+import { Brackets, Repository } from 'typeorm';
 import {
+  applyKeysetCursor,
   buildCursorPage,
-  decodeCursor,
 } from '../common/utils/cursor-pagination';
 import { PetFollowEntity } from '../interactions/entities/pet-follow.entity';
 import { PostLikeEntity } from '../interactions/entities/post-like.entity';
@@ -55,7 +55,7 @@ export class FeedService {
       qb.andWhere('post.authorUserId NOT IN (:...blockedIds)', { blockedIds });
     }
 
-    this.applyPostCursor(qb, query.cursor);
+    applyKeysetCursor(qb, 'post', query.cursor);
 
     const rows = await qb
       .orderBy('post.createdAt', 'DESC')
@@ -108,7 +108,7 @@ export class FeedService {
       qb.andWhere('post.authorUserId NOT IN (:...blockedIds)', { blockedIds });
     }
 
-    this.applyPostCursor(qb, query.cursor);
+    applyKeysetCursor(qb, 'post', query.cursor);
 
     const rows = await qb
       .orderBy('post.createdAt', 'DESC')
@@ -196,7 +196,7 @@ export class FeedService {
       );
     }
 
-    this.applyPostCursor(postQb, query.cursor);
+    applyKeysetCursor(postQb, 'post', query.cursor);
 
     const [pets, postRows] = await Promise.all([
       petQb
@@ -228,25 +228,5 @@ export class FeedService {
         hasMore: page.hasMore,
       },
     };
-  }
-
-  private applyPostCursor(
-    qb: SelectQueryBuilder<PostEntity>,
-    cursor?: string,
-  ): void {
-    if (!cursor) return;
-    const decoded = decodeCursor(cursor);
-    qb.andWhere(
-      new Brackets((sub) => {
-        sub
-          .where('post.createdAt < :cursorDate', {
-            cursorDate: decoded.createdAt,
-          })
-          .orWhere('post.createdAt = :cursorDate AND post.id < :cursorId', {
-            cursorDate: decoded.createdAt,
-            cursorId: decoded.id,
-          });
-      }),
-    );
   }
 }

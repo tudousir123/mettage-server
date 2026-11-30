@@ -23,13 +23,9 @@ import { HeaderResolver, I18nModule } from 'nestjs-i18n';
 import { TypeOrmConfigService } from './database/typeorm-config.service';
 import { MailModule } from './mail/mail.module';
 import { HomeModule } from './home/home.module';
-import { DataSource, DataSourceOptions } from 'typeorm';
 import { AllConfigType } from './config/config.type';
 import { SessionModule } from './session/session.module';
 import { MailerModule } from './mailer/mailer.module';
-import { MongooseModule } from '@nestjs/mongoose';
-import { MongooseConfigService } from './database/mongoose-config.service';
-import { DatabaseConfig } from './database/config/database-config.type';
 import { RedisModule } from './redis/redis.module';
 import { MediaModule } from './media/media.module';
 import { SafetyModule } from './safety/safety.module';
@@ -37,20 +33,6 @@ import { PetsModule } from './pets/pets.module';
 import { PostsModule } from './posts/posts.module';
 import { InteractionsModule } from './interactions/interactions.module';
 import { FeedModule } from './feed/feed.module';
-
-// <database-block>
-const infrastructureDatabaseModule = (databaseConfig() as DatabaseConfig)
-  .isDocumentDatabase
-  ? MongooseModule.forRootAsync({
-      useClass: MongooseConfigService,
-    })
-  : TypeOrmModule.forRootAsync({
-      useClass: TypeOrmConfigService,
-      dataSourceFactory: async (options: DataSourceOptions) => {
-        return new DataSource(options).initialize();
-      },
-    });
-// </database-block>
 
 @Module({
   imports: [
@@ -76,7 +58,7 @@ const infrastructureDatabaseModule = (databaseConfig() as DatabaseConfig)
       },
     ]),
     RedisModule,
-    infrastructureDatabaseModule,
+    TypeOrmModule.forRootAsync({ useClass: TypeOrmConfigService }),
     I18nModule.forRootAsync({
       useFactory: (configService: ConfigService<AllConfigType>) => ({
         fallbackLanguage: configService.getOrThrow('app.fallbackLanguage', {

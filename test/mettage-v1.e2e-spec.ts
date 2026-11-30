@@ -1,13 +1,17 @@
-process.env.DATABASE_NAME = 'mettage_test';
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL || '';
+process.env.DATABASE_NAME = process.env.TEST_DATABASE_NAME || 'mettage_test';
+process.env.DATABASE_SYNCHRONIZE = 'false';
+process.env.REDIS_DB = process.env.TEST_REDIS_DB || '15';
 process.env.FILE_DRIVER = 'local';
 
 import 'dotenv/config';
 import {
   ClassSerializerInterceptor,
-  INestApplication,
   ValidationPipe,
   VersioningType,
 } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { configureMediaBodyParsing } from '../src/media/configure-media-body-parsing';
 import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -19,11 +23,13 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { AllConfigType } from '../src/config/config.type';
+import { RoleEnum } from '../src/roles/roles.enum';
+import { UserEntity } from '../src/users/infrastructure/persistence/relational/entities/user.entity';
 import { ResolvePromisesInterceptor } from '../src/utils/serializer.interceptor';
 import validationOptions from '../src/utils/validation-options';
 
 describe('Mettage V1 API (E2E)', () => {
-  let app: INestApplication;
+  let app: NestExpressApplication;
   let dataSource: DataSource;
   let uploadedKeyToCleanup: string | null = null;
 
@@ -47,14 +53,17 @@ describe('Mettage V1 API (E2E)', () => {
       imports: [AppModule],
     }).compile();
 
-    app = moduleRef.createNestApplication();
+    app = moduleRef.createNestApplication<NestExpressApplication>({
+      bodyParser: false,
+    });
     useContainer(app.select(AppModule), { fallbackOnErrors: true });
     const configService = app.get(ConfigService<AllConfigType>);
 
-    app.setGlobalPrefix(
-      configService.getOrThrow('app.apiPrefix', { infer: true }),
-      { exclude: ['/'] },
-    );
+    const apiPrefix = configService.getOrThrow('app.apiPrefix', {
+      infer: true,
+    });
+    configureMediaBodyParsing(app, apiPrefix);
+    app.setGlobalPrefix(apiPrefix, { exclude: ['/'] });
     app.enableVersioning({ type: VersioningType.URI });
     app.useGlobalPipes(new ValidationPipe(validationOptions));
     app.useGlobalInterceptors(
@@ -73,6 +82,14 @@ describe('Mettage V1 API (E2E)', () => {
     await app.init();
 
     dataSource = app.get(DataSource);
+    const [{ db }] = (await dataSource.query(
+      'SELECT current_database() AS db',
+    )) as Array<{ db: string }>;
+    if (!db || !db.endsWith('_test')) {
+      throw new Error(
+        `Refusing to run destructive E2E setup against non-test database: ${db}`,
+      );
+    }
     await dataSource.runMigrations();
 
     await dataSource.query(`
@@ -87,16 +104,7 @@ describe('Mettage V1 API (E2E)', () => {
         "pet",
         "session",
         "user"
-      RESTART IDENTITY CASCADE
-    `);
-
-    await dataSource.query(`
-      INSERT INTO "role" ("id", "name") VALUES (1, 'Admin'), (2, 'User')
-      ON CONFLICT ("id") DO NOTHING;
-    `);
-    await dataSource.query(`
-      INSERT INTO "status" ("id", "name") VALUES (1, 'Active'), (2, 'Inactive')
-      ON CONFLICT ("id") DO NOTHING;
+      CONTINUE IDENTITY CASCADE
     `);
   }, 30000);
 
@@ -194,6 +202,7 @@ describe('Mettage V1 API (E2E)', () => {
       .get('/api/v1/users/me')
       .set('Authorization', `Bearer ${userAToken}`)
       .expect(200);
+    expect(usersMeRes.body.password).toBeUndefined();
     expect(usersMeRes.body.id).toBe(userAId);
     expect(Array.isArray(usersMeRes.body.pets)).toBe(true);
   });
@@ -354,10 +363,32 @@ describe('Mettage V1 API (E2E)', () => {
       .expect(200);
     expect(commentsList.body.data).toHaveLength(1);
 
-    await request(app.getHttpServer())
-      .delete(`/api/v1/posts/${publicPostId}/comments/${commentId}`)
+    const survivor = await request(app.getHttpServer())
+      .post(`/api/v1/posts/${publicPostId}/comments`)
       .set('Authorization', `Bearer ${userBToken}`)
-      .expect(204);
+      .send({ petId: petB1Id, content: 'Another comment' })
+      .expect(201);
+
+    const deleteComment = (id: string) =>
+      request(app.getHttpServer())
+        .delete(`/api/v1/posts/${publicPostId}/comments/${id}`)
+        .set('Authorization', `Bearer ${userBToken}`);
+
+    const results = await Promise.all([
+      deleteComment(commentId),
+      deleteComment(commentId),
+    ]);
+    expect(results.some((result) => result.status === 204)).toBe(true);
+    expect(results.every((result) => [204, 404].includes(result.status))).toBe(
+      true,
+    );
+
+    const afterConcurrentDelete = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${publicPostId}`)
+      .expect(200);
+    expect(afterConcurrentDelete.body.commentCount).toBe(1);
+
+    await deleteComment(survivor.body.id).expect(204);
 
     const postDetail = await request(app.getHttpServer())
       .get(`/api/v1/posts/${publicPostId}`)
@@ -497,9 +528,30 @@ describe('Mettage V1 API (E2E)', () => {
     expect(presignRes.body.expiresIn).toBe(300);
     uploadedKeyToCleanup = presignRes.body.objectKey;
 
-    const uploadPath = new URL(presignRes.body.uploadUrl).pathname;
+    const upload = new URL(presignRes.body.uploadUrl);
+    const uploadPath = upload.pathname + upload.search;
+    const tampered = new URL(upload);
+    tampered.searchParams.set('size', '129');
     const servePath = new URL(presignRes.body.cdnUrl).pathname;
     const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+    await request(app.getHttpServer())
+      .put(upload.pathname)
+      .set('Content-Type', 'application/json')
+      .send('invalid JSON')
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .put(tampered.pathname + tampered.search)
+      .set('Content-Type', 'image/jpeg')
+      .send(fakeJpeg)
+      .expect(403);
+
+    await request(app.getHttpServer())
+      .put(uploadPath)
+      .set('Content-Type', 'image/jpeg')
+      .send(Buffer.alloc(129))
+      .expect(413);
 
     await request(app.getHttpServer())
       .put(uploadPath)
@@ -507,13 +559,156 @@ describe('Mettage V1 API (E2E)', () => {
       .send(fakeJpeg)
       .expect(200);
 
+    await request(app.getHttpServer()).get(servePath).expect(403);
     const fetched = await request(app.getHttpServer())
       .get(servePath)
+      .set('Authorization', `Bearer ${userAToken}`)
       .expect(200);
     expect(Buffer.compare(fetched.body, fakeJpeg)).toBe(0);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/posts/${privatePostId}`)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({
+        visibility: 'public',
+        mediaItems: [
+          {
+            id: 'private-media',
+            kind: 'remoteURL',
+            value: presignRes.body.cdnUrl,
+          },
+        ],
+      })
+      .expect(200);
+
+    await request(app.getHttpServer()).get(servePath).expect(200);
+    await request(app.getHttpServer())
+      .patch(`/api/v1/posts/${privatePostId}`)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({ visibility: 'private' })
+      .expect(200);
+    await request(app.getHttpServer()).get(servePath).expect(403);
+    await request(app.getHttpServer())
+      .get(servePath)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(403);
+    const ownerDownload = await request(app.getHttpServer())
+      .get(servePath)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .expect(200);
+    expect(ownerDownload.body).toEqual(fakeJpeg);
+    await request(app.getHttpServer())
+      .get(
+        `/api/v1/files/${encodeURIComponent('media/' + uploadedKeyToCleanup)}`,
+      )
+      .expect(404);
+  });
+
+  it('should restrict report moderation to admins and hide reported posts and comments', async () => {
+    const reportsPath = '/api/v1/admin/safety/reports';
+    const userAuthorization = `Bearer ${userBToken}`;
+    await request(app.getHttpServer())
+      .get(reportsPath)
+      .set('Authorization', userAuthorization)
+      .expect(403);
+
+    const adminCredentials = {
+      email: 'moderator@mettage.test',
+      password: 'password123',
+    };
+    await request(app.getHttpServer())
+      .post('/api/v1/auth/email/register')
+      .send({ ...adminCredentials, firstName: 'Safety', lastName: 'Moderator' })
+      .expect(204);
+    const users = dataSource.getRepository(UserEntity);
+    const admin = await users.findOneByOrFail({
+      email: adminCredentials.email,
+    });
+    await users.update(admin.id, { role: { id: RoleEnum.admin } });
+    const adminLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/email/login')
+      .send(adminCredentials)
+      .expect(200);
+    const adminAuthorization = `Bearer ${adminLogin.body.token}`;
+    const post = await request(app.getHttpServer())
+      .post('/api/v1/posts')
+      .set('Authorization', userAuthorization)
+      .send({ authorPetId: petB1Id, content: 'Reported post' })
+      .expect(201);
+    const postPath = `/api/v1/posts/${post.body.id}`;
+    const comment = await request(app.getHttpServer())
+      .post(`${postPath}/comments`)
+      .set('Authorization', userAuthorization)
+      .send({ petId: petB1Id, content: 'Reported comment' })
+      .expect(201);
+    const createReport = (targetType: string, targetId: string) =>
+      request(app.getHttpServer())
+        .post('/api/v1/safety/reports')
+        .set('Authorization', `Bearer ${userAToken}`)
+        .send({ targetType, targetId, reason: 'spam' })
+        .expect(201);
+    const postReport = await createReport('post', post.body.id);
+    const commentReport = await createReport('comment', comment.body.id);
+
+    const pending = await request(app.getHttpServer())
+      .get(`${reportsPath}?status=pending`)
+      .set('Authorization', adminAuthorization)
+      .expect(200);
+    expect(pending.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: postReport.body.id, status: 'pending' }),
+        expect.objectContaining({
+          id: commentReport.body.id,
+          status: 'pending',
+        }),
+      ]),
+    );
+
+    const resolve = (reportId: string) =>
+      request(app.getHttpServer())
+        .patch(`${reportsPath}/${reportId}`)
+        .set('Authorization', adminAuthorization)
+        .send({
+          status: 'resolved',
+          resolutionNote: 'Confirmed spam',
+          hideTarget: true,
+        })
+        .expect(200);
+    await resolve(commentReport.body.id);
+    await resolve(commentReport.body.id);
+    const moderatedPost = await request(app.getHttpServer())
+      .get(postPath)
+      .expect(200);
+    expect(moderatedPost.body.commentCount).toBe(0);
+    const comments = await request(app.getHttpServer())
+      .get(`${postPath}/comments`)
+      .expect(200);
+    expect(comments.body.data).toEqual([]);
+
+    const resolved = await resolve(postReport.body.id);
+    expect(resolved.body).toMatchObject({
+      id: postReport.body.id,
+      status: 'resolved',
+      resolutionNote: 'Confirmed spam',
+      reviewedByUserId: admin.id,
+      reviewedAt: expect.any(String),
+    });
+    await request(app.getHttpServer()).get(postPath).expect(404);
   });
 
   it('should revoke sessions and hide user content on account deletion', async () => {
+    const comment = await request(app.getHttpServer())
+      .post(`/api/v1/posts/${postBId}/comments`)
+      .set('Authorization', `Bearer ${userAToken}`)
+      .send({ petId: petA1Id, content: 'Comment before deleting account' })
+      .expect(201);
+
+    const postBeforeDeletion = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${postBId}`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(postBeforeDeletion.body.commentCount).toBe(2);
+
     await request(app.getHttpServer())
       .delete('/api/v1/users/me')
       .set('Authorization', `Bearer ${userAToken}`)
@@ -523,6 +718,26 @@ describe('Mettage V1 API (E2E)', () => {
       .post('/api/v1/auth/refresh')
       .set('Authorization', `Bearer ${userARefreshToken}`)
       .expect(401);
+
+    await request(app.getHttpServer())
+      .get('/api/v1/auth/me')
+      .set('Authorization', `Bearer ${userAToken}`)
+      .expect(401);
+
+    const comments = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${postBId}/comments`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(
+      comments.body.data.map((item: { id: string }) => item.id),
+    ).not.toContain(comment.body.id);
+    expect(comments.body.data).toHaveLength(0);
+
+    const postAfterDeletion = await request(app.getHttpServer())
+      .get(`/api/v1/posts/${postBId}`)
+      .set('Authorization', `Bearer ${userBToken}`)
+      .expect(200);
+    expect(postAfterDeletion.body.commentCount).toBe(0);
 
     const guestFeed = await request(app.getHttpServer())
       .get('/api/v1/feed/recommended')

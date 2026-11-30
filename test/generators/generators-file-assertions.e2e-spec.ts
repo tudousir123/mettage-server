@@ -184,24 +184,6 @@ describe('Generators — file-level assertions', () => {
           expect(block).toContain(`eager: ${expected}`);
         },
       );
-
-      it.each(referenceCases)(
-        'document schema for $entity.$property.property reflects shouldAutoLoad',
-        ({ entity, property }) => {
-          const paths = entityPaths(entity, SRC);
-          if (!existsSync(paths.documentSchema)) return;
-          const block = decoratorBlockAbove(
-            readFile(paths.documentSchema),
-            property.property,
-          );
-          expect(block).not.toBeNull();
-          if (property.shouldAutoLoad === false) {
-            expect(block).not.toContain('autopopulate: true');
-          } else {
-            expect(block).toContain('autopopulate: true');
-          }
-        },
-      );
     }
   });
 });

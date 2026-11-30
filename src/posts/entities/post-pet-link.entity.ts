@@ -26,6 +26,6 @@ export class PostPetLinkEntity {
   @JoinColumn({ name: 'petId' })
   pet?: PetEntity;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamp', precision: 3 })
   createdAt: Date;
 }

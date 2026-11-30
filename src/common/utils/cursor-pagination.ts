@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { Brackets, ObjectLiteral, SelectQueryBuilder } from 'typeorm';
 
 export interface CursorPayload {
   createdAt: string;
@@ -28,6 +29,28 @@ export function decodeCursor(cursor: string): { createdAt: Date; id: string } {
   } catch {
     throw new BadRequestException('Invalid pagination cursor');
   }
+}
+
+export function applyKeysetCursor<T extends ObjectLiteral>(
+  qb: SelectQueryBuilder<T>,
+  alias: string,
+  cursor: string | undefined,
+  direction: 'DESC' | 'ASC' = 'DESC',
+): void {
+  if (!cursor) return;
+
+  const { createdAt: cursorDate, id: cursorId } = decodeCursor(cursor);
+  const operator = direction === 'DESC' ? '<' : '>';
+  qb.andWhere(
+    new Brackets((sub) => {
+      sub
+        .where(`${alias}.createdAt ${operator} :cursorDate`, { cursorDate })
+        .orWhere(
+          `${alias}.createdAt = :cursorDate AND ${alias}.id ${operator} :cursorId`,
+          { cursorDate, cursorId },
+        );
+    }),
+  );
 }
 
 export function buildCursorPage<T extends { createdAt: Date; id: string }>(

@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  NotFoundException,
   Param,
   Post,
   Response,
@@ -58,6 +59,9 @@ export class FilesLocalController {
   @Get(':path')
   @ApiExcludeEndpoint()
   download(@Param('path') path: string, @Response() response: ExpressResponse) {
+    if (path.includes('/') || path.includes('\\')) {
+      throw new NotFoundException();
+    }
     return response.sendFile(path, { root: './files' });
   }
 }

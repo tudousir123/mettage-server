@@ -2,11 +2,8 @@ import { randomBytes } from 'crypto';
 import {
   HttpStatus,
   Injectable,
-  Optional,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
-import { SessionService } from '../session/session.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { NullableType } from '../utils/types/nullable.type';
 import { FilterUserDto, SortUserDto } from './dto/query-user.dto';
@@ -21,6 +18,7 @@ import { IPaginationOptions } from '../utils/types/pagination-options';
 import { FileType } from '../files/domain/file';
 import { Role } from '../roles/domain/role';
 import { Status } from '../statuses/domain/status';
+import { UserMeResponseDto } from './dto/user-me-response.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
 
 @Injectable()
@@ -28,8 +26,6 @@ export class UsersService {
   constructor(
     private readonly usersRepository: UserRepository,
     private readonly filesService: FilesService,
-    private readonly sessionService: SessionService,
-    @Optional() private readonly dataSource?: DataSource,
   ) {}
 
   async create(createUserDto: CreateUserDto): Promise<User> {
@@ -309,44 +305,36 @@ export class UsersService {
     await this.usersRepository.remove(id);
   }
 
-  async getProfileWithPets(id: User['id']) {
+  async getProfileWithPets(id: User['id']): Promise<UserMeResponseDto | null> {
     const user = await this.usersRepository.findById(id);
     if (!user) {
       return null;
     }
 
-    let pets: unknown[] = [];
-    if (this.dataSource?.isInitialized && this.dataSource.hasMetadata('pet')) {
-      pets = await this.dataSource
-        .getRepository('pet')
-        .createQueryBuilder('pet')
-        .where('pet.ownerId = :ownerId', { ownerId: Number(id) })
-        .andWhere('pet.deletedAt IS NULL')
-        .orderBy('pet.createdAt', 'ASC')
-        .getMany();
-    }
+    const pets = await this.usersRepository.findOwnedPets(id);
 
-    return {
-      ...user,
+    return Object.assign(new UserMeResponseDto(), {
+      id: user.id,
+      email: user.email,
+      provider: user.provider,
+      socialId: user.socialId,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      displayName: user.displayName,
+      handle: user.handle,
+      region: user.region,
+      locale: user.locale,
+      photo: user.photo,
+      role: user.role,
+      status: user.status,
+      createdAt: user.createdAt,
+      updatedAt: user.updatedAt,
+      deletedAt: user.deletedAt,
       pets,
-    };
+    });
   }
 
   async softDeleteAccount(id: User['id']): Promise<void> {
-    await this.sessionService.deleteByUserId({ userId: id });
-    if (this.dataSource?.isInitialized) {
-      const numericUserId = Number(id);
-      if (this.dataSource.hasMetadata('post')) {
-        await this.dataSource
-          .getRepository('post')
-          .softDelete({ authorUserId: numericUserId });
-      }
-      if (this.dataSource.hasMetadata('pet')) {
-        await this.dataSource
-          .getRepository('pet')
-          .softDelete({ ownerId: numericUserId });
-      }
-    }
-    await this.usersRepository.remove(id);
+    await this.usersRepository.softDeleteAccount(id);
   }
 }

@@ -17,6 +17,7 @@ import {
 } from '@nestjs/swagger';
 import type { JwtPayloadType } from '../auth/strategies/types/jwt-payload.type';
 import type { RequestWithUser } from '../utils/types/request-with-user.type';
+import { UserMeResponseDto } from './dto/user-me-response.dto';
 import { UsersService } from './users.service';
 
 @ApiBearerAuth()
@@ -33,7 +34,7 @@ export class UsersMeController {
   @Get('me')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Get current human account profile and owned pets' })
-  @ApiOkResponse({ description: 'Current user account with owned pets' })
+  @ApiOkResponse({ type: UserMeResponseDto })
   getMe(@Request() request: RequestWithUser<JwtPayloadType>) {
     return this.usersService.getProfileWithPets(request.user.id);
   }

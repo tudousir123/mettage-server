@@ -221,7 +221,6 @@ export interface EntityPaths {
   controller: string;
   service: string;
   relationalEntity: string;
-  documentSchema: string;
 }
 
 export function pluralKebab(name: string): string {
@@ -250,6 +249,5 @@ export function entityPaths(name: string, srcRoot: string): EntityPaths {
     controller: `${base}/${dir}.controller.ts`,
     service: `${base}/${dir}.service.ts`,
     relationalEntity: `${base}/infrastructure/persistence/relational/entities/${file}.entity.ts`,
-    documentSchema: `${base}/infrastructure/persistence/document/entities/${file}.schema.ts`,
   };
 }

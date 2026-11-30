@@ -1,3 +1,4 @@
+import { MediaModule } from '../media/media.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PostLikeEntity } from '../interactions/entities/post-like.entity';
@@ -10,6 +11,7 @@ import { PostsService } from './posts.service';
 
 @Module({
   imports: [
+    MediaModule,
     TypeOrmModule.forFeature([
       PostEntity,
       PostPetLinkEntity,

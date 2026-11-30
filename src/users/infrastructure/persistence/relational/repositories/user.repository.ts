@@ -1,7 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 
-import { FindOptionsWhere, Repository, In } from 'typeorm';
+import { FindOptionsWhere, In, IsNull, Repository } from 'typeorm';
+import { CommentEntity } from '../../../../../interactions/entities/comment.entity';
+import { PetEntity } from '../../../../../pets/entities/pet.entity';
+import { PostEntity } from '../../../../../posts/entities/post.entity';
+import { SessionEntity } from '../../../../../session/infrastructure/persistence/relational/entities/session.entity';
 import { UserEntity } from '../entities/user.entity';
 import { NullableType } from '../../../../../utils/types/nullable.type';
 import { FilterUserDto, SortUserDto } from '../../../../dto/query-user.dto';
@@ -65,6 +69,17 @@ export class UsersRelationalRepository implements UserRepository {
     return entity ? UserMapper.toDomain(entity) : null;
   }
 
+  existsById(id: User['id']): Promise<boolean> {
+    return this.usersRepository.existsBy({ id, deletedAt: IsNull() });
+  }
+
+  findOwnedPets(id: User['id']): Promise<PetEntity[]> {
+    return this.usersRepository.manager.find(PetEntity, {
+      where: { ownerId: id },
+      order: { createdAt: 'ASC' },
+    });
+  }
+
   async findByIds(ids: User['id'][]): Promise<User[]> {
     const entities = await this.usersRepository.find({
       where: { id: In(ids) },
@@ -122,5 +137,55 @@ export class UsersRelationalRepository implements UserRepository {
 
   async remove(id: User['id']): Promise<void> {
     await this.usersRepository.softDelete(id);
+  }
+
+  async softDeleteAccount(id: User['id']): Promise<void> {
+    await this.usersRepository.manager.transaction(async (manager) => {
+      // The account row serializes concurrent deletions. An already deleted
+      // account has completed this transaction, including counter updates.
+      const account = await manager.softDelete(UserEntity, {
+        id,
+        deletedAt: IsNull(),
+      });
+      if (!account.affected) {
+        return;
+      }
+
+      const deletedComments = await manager
+        .createQueryBuilder()
+        .softDelete()
+        .from(CommentEntity)
+        .where({ authorUserId: id, deletedAt: IsNull() })
+        .returning(['postId'])
+        .execute();
+
+      const commentCounts = new Map<string, number>();
+      for (const { postId } of deletedComments.raw as Array<{
+        postId: string;
+      }>) {
+        commentCounts.set(postId, (commentCounts.get(postId) ?? 0) + 1);
+      }
+      for (const postId of Array.from(commentCounts.keys()).sort()) {
+        await manager
+          .createQueryBuilder()
+          .update(PostEntity)
+          .set({ commentCount: () => 'GREATEST("commentCount" - :count, 0)' })
+          .where('id = :postId', { postId, count: commentCounts.get(postId) })
+          .execute();
+      }
+
+      await manager.softDelete(PostEntity, {
+        authorUserId: id,
+        deletedAt: IsNull(),
+      });
+      await manager.softDelete(PetEntity, {
+        ownerId: id,
+        deletedAt: IsNull(),
+      });
+      await manager.softDelete(SessionEntity, {
+        user: { id },
+        deletedAt: IsNull(),
+      });
+    });
   }
 }

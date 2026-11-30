@@ -127,26 +127,7 @@ For auth with external services or social networks you need:
 
 ## About JWT strategy
 
-In the `validate` method of the `src/auth/strategies/jwt.strategy.ts` file, you can see that we do not check if the user exists in the database because it is redundant, it may lose the benefits of the JWT approach and can affect the application performance.
-
-To better understand how JWT works, watch the video explanation https://www.youtube.com/watch?v=Y2H3DXDeS3Q and read this article https://jwt.io/introduction/
-
-```typescript
-// src/auth/strategies/jwt.strategy.ts
-
-@Injectable()
-export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
-  // ...
-
-  public validate(payload) {
-    if (!payload.id) {
-      throw new UnauthorizedException();
-    }
-
-    return payload;
-  }
-}
-```
+After verifying an access token, the JWT strategy checks whether its user still exists in PostgreSQL. The check uses the user ID and excludes deleted accounts. Account deletion revokes access tokens as soon as the database transaction commits.
 
 > If you need to get full user information, get it in services.
 
@@ -247,7 +228,7 @@ Security defaults the boilerplate ships with, and what is intentionally left to 
 
 ### After `POST /api/v1/auth/logout` or removing session from the database, the user can still make requests with an `access token` for some time. Why?
 
-It's because we use `JWT`. `JWTs` are stateless, so we can't revoke them, but don't worry, this is the correct behavior and the access token will expire after the time specified in `AUTH_JWT_TOKEN_EXPIRES_IN` (the default value is 15 minutes). If you still need to revoke `JWT` tokens immediately, you can check if a session exists in [jwt.strategy.ts](https://github.com/brocoders/nestjs-boilerplate/blob/2896589f52d2df025f12069ba82ba4fac1db8ebd/src/auth/strategies/jwt.strategy.ts#L20-L26) on each request. However, it's not recommended because it can affect the application's performance.
+Logging out revokes the refresh session. For an existing account, an access token remains usable until its configured expiration. Deleting the account revokes both types of tokens immediately.
 
 ---
 

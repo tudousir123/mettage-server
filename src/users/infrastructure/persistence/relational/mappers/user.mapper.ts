@@ -82,7 +82,8 @@ export class UserMapper {
     persistenceEntity.status = status;
     persistenceEntity.createdAt = domainEntity.createdAt;
     persistenceEntity.updatedAt = domainEntity.updatedAt;
-    persistenceEntity.deletedAt = domainEntity.deletedAt;
+    // Deletion state is written by soft-delete operations. An overlapping
+    // profile update must preserve it.
     return persistenceEntity;
   }
 }

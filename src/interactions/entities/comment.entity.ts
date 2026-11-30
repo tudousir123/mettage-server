@@ -42,7 +42,7 @@ export class CommentEntity {
   @Column({ type: 'text' })
   content: string;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamp', precision: 3 })
   createdAt: Date;
 
   @DeleteDateColumn()

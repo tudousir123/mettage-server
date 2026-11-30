@@ -1,3 +1,4 @@
+import { softDeleteComment } from './soft-delete-comment.helper';
 import {
   BadRequestException,
   ForbiddenException,
@@ -5,10 +6,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, DataSource, In, Repository } from 'typeorm';
+import { DataSource, In, Repository } from 'typeorm';
 import {
+  applyKeysetCursor,
   buildCursorPage,
-  decodeCursor,
 } from '../common/utils/cursor-pagination';
 import { PetEntity } from '../pets/entities/pet.entity';
 import { PostEntity, PostVisibility } from '../posts/entities/post.entity';
@@ -42,10 +43,6 @@ export class InteractionsService {
   constructor(
     @InjectRepository(CommentEntity)
     private readonly commentRepo: Repository<CommentEntity>,
-    @InjectRepository(PostLikeEntity)
-    private readonly likeRepo: Repository<PostLikeEntity>,
-    @InjectRepository(PetFollowEntity)
-    private readonly followRepo: Repository<PetFollowEntity>,
     @InjectRepository(PostEntity)
     private readonly postRepo: Repository<PostEntity>,
     @InjectRepository(PetEntity)
@@ -59,32 +56,28 @@ export class InteractionsService {
     await this.verifyAccessiblePost(postId, userId);
 
     return this.dataSource.transaction(async (manager) => {
-      const existing = await manager.findOne(PostLikeEntity, {
-        where: { postId, likerPetId: pet.id },
+      const delRes = await manager.delete(PostLikeEntity, {
+        postId,
+        likerPetId: pet.id,
       });
+      const liked = (delRes.affected ?? 0) === 0;
+      const inserted = liked
+        ? await manager.query<{ postId: string }[]>(
+            'INSERT INTO "post_like" ("postId", "likerPetId") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING "postId"',
+            [postId, pet.id],
+          )
+        : [];
 
-      let liked: boolean;
-      if (existing) {
-        await manager.delete(PostLikeEntity, { postId, likerPetId: pet.id });
+      if (!liked || inserted.length > 0) {
         await manager
           .createQueryBuilder()
           .update(PostEntity)
-          .set({ likeCount: () => 'GREATEST("likeCount" - 1, 0)' })
+          .set({
+            likeCount: () =>
+              liked ? '"likeCount" + 1' : 'GREATEST("likeCount" - 1, 0)',
+          })
           .where('id = :postId', { postId })
           .execute();
-        liked = false;
-      } else {
-        await manager.save(
-          PostLikeEntity,
-          manager.create(PostLikeEntity, { postId, likerPetId: pet.id }),
-        );
-        await manager
-          .createQueryBuilder()
-          .update(PostEntity)
-          .set({ likeCount: () => '"likeCount" + 1' })
-          .where('id = :postId', { postId })
-          .execute();
-        liked = true;
       }
 
       const refreshed = await manager.findOneOrFail(PostEntity, {
@@ -119,21 +112,7 @@ export class InteractionsService {
       });
     }
 
-    if (query.cursor) {
-      const decoded = decodeCursor(query.cursor);
-      qb.andWhere(
-        new Brackets((sub) => {
-          sub
-            .where('comment.createdAt > :cursorDate', {
-              cursorDate: decoded.createdAt,
-            })
-            .orWhere(
-              'comment.createdAt = :cursorDate AND comment.id > :cursorId',
-              { cursorDate: decoded.createdAt, cursorId: decoded.id },
-            );
-        }),
-      );
-    }
+    applyKeysetCursor(qb, 'comment', query.cursor, 'ASC');
 
     const rows = await qb
       .orderBy('comment.createdAt', 'ASC')
@@ -221,13 +200,7 @@ export class InteractionsService {
     }
 
     await this.dataSource.transaction(async (manager) => {
-      await manager.softDelete(CommentEntity, { id: commentId });
-      await manager
-        .createQueryBuilder()
-        .update(PostEntity)
-        .set({ commentCount: () => 'GREATEST("commentCount" - 1, 0)' })
-        .where('id = :postId', { postId })
-        .execute();
+      await softDeleteComment(manager, postId, commentId);
     });
   }
 
@@ -250,50 +223,34 @@ export class InteractionsService {
     }
 
     return this.dataSource.transaction(async (manager) => {
-      const existing = await manager.findOne(PetFollowEntity, {
-        where: { followerPetId: followerPet.id, targetPetId },
+      const followerPetId = followerPet.id;
+      const delRes = await manager.delete(PetFollowEntity, {
+        followerPetId,
+        targetPetId,
       });
+      const following = (delRes.affected ?? 0) === 0;
+      const inserted = following
+        ? await manager.query<{ followerPetId: string }[]>(
+            'INSERT INTO "pet_follow" ("followerPetId", "targetPetId") VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING "followerPetId"',
+            [followerPetId, targetPetId],
+          )
+        : [];
 
-      let following: boolean;
-      if (existing) {
-        await manager.delete(PetFollowEntity, {
-          followerPetId: followerPet.id,
-          targetPetId,
-        });
-        await manager
-          .createQueryBuilder()
-          .update(PetEntity)
-          .set({ followerCount: () => 'GREATEST("followerCount" - 1, 0)' })
-          .where('id = :targetPetId', { targetPetId })
-          .execute();
-        await manager
-          .createQueryBuilder()
-          .update(PetEntity)
-          .set({ followingCount: () => 'GREATEST("followingCount" - 1, 0)' })
-          .where('id = :followerPetId', { followerPetId: followerPet.id })
-          .execute();
-        following = false;
-      } else {
-        await manager.save(
-          PetFollowEntity,
-          manager.create(PetFollowEntity, {
-            followerPetId: followerPet.id,
-            targetPetId,
-          }),
-        );
-        await manager
-          .createQueryBuilder()
-          .update(PetEntity)
-          .set({ followerCount: () => '"followerCount" + 1' })
-          .where('id = :targetPetId', { targetPetId })
-          .execute();
-        await manager
-          .createQueryBuilder()
-          .update(PetEntity)
-          .set({ followingCount: () => '"followingCount" + 1' })
-          .where('id = :followerPetId', { followerPetId: followerPet.id })
-          .execute();
-        following = true;
+      if (!following || inserted.length > 0) {
+        // Lock pet rows in the same order for reciprocal follows.
+        for (const id of [followerPetId, targetPetId].sort()) {
+          const column =
+            id === targetPetId ? 'followerCount' : 'followingCount';
+          await manager
+            .createQueryBuilder()
+            .update(PetEntity)
+            .set({
+              [column]: () =>
+                following ? `"${column}" + 1` : `GREATEST("${column}" - 1, 0)`,
+            })
+            .where('id = :id', { id })
+            .execute();
+        }
       }
 
       const [updatedTarget, updatedFollower] = await Promise.all([

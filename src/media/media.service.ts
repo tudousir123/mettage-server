@@ -1,18 +1,35 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpStatus,
   Injectable,
+  NotFoundException,
   PayloadTooLargeException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { InjectRepository } from '@nestjs/typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
+import {
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { randomUUID } from 'crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { Readable } from 'node:stream';
 import { AllConfigType } from '../config/config.type';
 import { FileDriver } from '../files/config/file-config.type';
+import {
+  PostEntity,
+  PostMediaItem,
+  PostMediaKind,
+  PostVisibility,
+} from '../posts/entities/post.entity';
+import { PostMediaUploadEntity } from './entities/post-media-upload.entity';
+import { isManagedPostMediaKey } from './post-media-key';
 import {
   MediaScene,
   PresignMediaDto,
@@ -33,10 +50,17 @@ export class MediaService {
   private s3Client: S3Client | null = null;
   private readonly localRootDir = path.resolve(process.cwd(), 'files', 'media');
 
-  constructor(private readonly configService: ConfigService<AllConfigType>) {}
+  constructor(
+    private readonly configService: ConfigService<AllConfigType>,
+    @InjectRepository(PostMediaUploadEntity)
+    private readonly uploadRepo: Repository<PostMediaUploadEntity>,
+    @InjectRepository(PostEntity)
+    private readonly postRepo: Repository<PostEntity>,
+  ) {}
 
   async createPresignedUpload(
     dto: PresignMediaDto,
+    userId: number,
   ): Promise<PresignMediaResponseDto> {
     const ext = dto.fileName.split('.').pop()?.toLowerCase() ?? '';
     if (!ALLOWED_EXTENSIONS.has(ext)) {
@@ -57,8 +81,7 @@ export class MediaService {
       });
     }
 
-    const maxFileSize =
-      this.configService.get('file.maxFileSize', { infer: true }) ?? 10485760;
+    const maxFileSize = this.maxFileSize;
     if (dto.fileSize > maxFileSize) {
       throw new PayloadTooLargeException({
         statusCode: HttpStatus.PAYLOAD_TOO_LARGE,
@@ -71,27 +94,35 @@ export class MediaService {
     const year = now.getUTCFullYear();
     const month = String(now.getUTCMonth() + 1).padStart(2, '0');
     const scene = dto.scene ?? MediaScene.POST;
-    const objectKey = `${scene}s/${year}/${month}/${randomUUID()}.${ext}`;
+    const isPost = scene === MediaScene.POST;
+    const prefix = isPost ? 'post-media' : 'avatars';
+    const objectKey = `${prefix}/${year}/${month}/${randomUUID()}.${ext}`;
     const expiresIn = 300;
 
-    const driver =
-      this.configService.get('file.driver', { infer: true }) ??
-      FileDriver.LOCAL;
+    const driver = this.driver;
 
     if (driver === FileDriver.S3_PRESIGNED || driver === FileDriver.S3) {
       const s3 = this.getS3Client();
-      const bucket = this.configService.getOrThrow('file.awsDefaultS3Bucket', {
-        infer: true,
-      });
+      const bucket = isPost
+        ? this.postMediaBucket
+        : this.configService.getOrThrow('file.awsDefaultS3Bucket', {
+            infer: true,
+          });
 
       const command = new PutObjectCommand({
         Bucket: bucket,
         Key: objectKey,
         ContentType: dto.mimeType,
+        ContentLength: dto.fileSize,
       });
 
       const uploadUrl = await getSignedUrl(s3, command, { expiresIn });
-      const cdnUrl = this.buildCdnUrl(bucket, objectKey);
+      const cdnUrl = isPost
+        ? this.postMediaUrl(objectKey)
+        : this.buildCdnUrl(bucket, objectKey);
+      if (isPost) {
+        await this.uploadRepo.insert({ key: objectKey, ownerUserId: userId });
+      }
 
       return {
         uploadUrl,
@@ -102,6 +133,212 @@ export class MediaService {
       };
     }
 
+    const exp = Math.floor(now.getTime() / 1000) + expiresIn;
+    const size = dto.fileSize;
+    const sig = this.signLocalUpload(objectKey, exp, size).toString('hex');
+
+    if (isPost) {
+      await this.uploadRepo.insert({ key: objectKey, ownerUserId: userId });
+    }
+
+    return {
+      uploadUrl: `${this.mediaUrl('local-upload', objectKey)}?exp=${exp}&size=${size}&sig=${sig}`,
+      objectKey,
+      cdnUrl: isPost
+        ? this.postMediaUrl(objectKey)
+        : this.mediaUrl('local-files', objectKey),
+      expiresIn,
+      driver: FileDriver.LOCAL,
+    };
+  }
+
+  get driver(): FileDriver {
+    return (
+      this.configService.get('file.driver', { infer: true }) ?? FileDriver.LOCAL
+    );
+  }
+
+  get maxFileSize(): number {
+    return (
+      this.configService.get('file.maxFileSize', { infer: true }) ?? 10485760
+    );
+  }
+
+  async bindPostMedia(
+    manager: EntityManager,
+    post: PostEntity,
+    items: PostMediaItem[],
+  ): Promise<PostMediaItem[]> {
+    const managedKeys = new Set<string>();
+    const normalized = items.map((item) => {
+      const key =
+        item.kind === PostMediaKind.REMOTE_URL
+          ? this.getManagedKey(item)
+          : undefined;
+      if (key) {
+        managedKeys.add(key);
+        return { ...item, key, value: this.postMediaUrl(key) };
+      }
+
+      if (
+        post.visibility === PostVisibility.PRIVATE &&
+        item.kind !== PostMediaKind.PRESET
+      ) {
+        throw new BadRequestException(
+          'Private posts require photos uploaded through the post media endpoint',
+        );
+      }
+      return item;
+    });
+
+    const keys = Array.from(managedKeys);
+    const uploads = manager.getRepository(PostMediaUploadEntity);
+    if (keys.length) {
+      const owned = await uploads
+        .createQueryBuilder('upload')
+        .where('upload.key IN (:...keys)', { keys })
+        .andWhere('upload.ownerUserId = :ownerUserId', {
+          ownerUserId: post.authorUserId,
+        })
+        .orderBy('upload.key', 'ASC')
+        .setLock('pessimistic_write')
+        .getMany();
+      if (
+        owned.length !== keys.length ||
+        owned.some((upload) => upload.postId && upload.postId !== post.id)
+      ) {
+        throw new ForbiddenException('Post media is unavailable for this post');
+      }
+      await uploads.update({ key: In(keys) }, { postId: post.id });
+    }
+
+    const detach = uploads
+      .createQueryBuilder()
+      .update()
+      .set({ postId: null })
+      .where('"postId" = :postId', { postId: post.id });
+    if (keys.length) {
+      detach.andWhere('"key" NOT IN (:...keys)', { keys });
+    }
+    await detach.execute();
+    return normalized;
+  }
+
+  async authorizePostMediaRead(
+    key: string,
+    viewerUserId?: number,
+  ): Promise<void> {
+    if (!isManagedPostMediaKey(key)) {
+      throw new NotFoundException();
+    }
+    const upload = await this.uploadRepo.findOneBy({ key });
+    if (!upload) {
+      throw new NotFoundException();
+    }
+    if (upload.postId) {
+      const post = await this.postRepo.findOneBy({
+        id: upload.postId,
+        authorUserId: upload.ownerUserId,
+      });
+      if (!post) {
+        throw new NotFoundException();
+      }
+      if (post.visibility === PostVisibility.PUBLIC) {
+        return;
+      }
+    }
+    if (upload.ownerUserId !== viewerUserId) {
+      throw new ForbiddenException('This media is private');
+    }
+  }
+
+  async openRemotePostMedia(key: string): Promise<Readable> {
+    const response = await this.getS3Client()
+      .send(new GetObjectCommand({ Bucket: this.postMediaBucket, Key: key }))
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'NoSuchKey') {
+          throw new NotFoundException();
+        }
+        throw error;
+      });
+    if (!(response.Body instanceof Readable)) {
+      throw new NotFoundException();
+    }
+    return response.Body;
+  }
+
+  private getManagedKey(item: PostMediaItem): string | undefined {
+    if (isManagedPostMediaKey(item.key)) {
+      return item.key;
+    }
+    const baseUrl = this.postMediaUrl('');
+    if (item.value.startsWith(baseUrl)) {
+      const key = item.value.slice(baseUrl.length);
+      if (isManagedPostMediaKey(key)) {
+        return key;
+      }
+      throw new BadRequestException('Invalid post media URL');
+    }
+    return undefined;
+  }
+
+  private postMediaUrl(key: string): string {
+    return this.mediaUrl('post-files', key);
+  }
+
+  private get postMediaBucket(): string {
+    return this.configService.getOrThrow('file.awsPostMediaBucket', {
+      infer: true,
+    });
+  }
+
+  verifyLocalUploadSignature(
+    objectKey: string,
+    exp: unknown,
+    size: unknown,
+    sig: unknown,
+  ): number {
+    const expiresAt =
+      typeof exp === 'string' && /^\d+$/.test(exp) ? Number(exp) : NaN;
+    const signedSize =
+      typeof size === 'string' && /^\d+$/.test(size) ? Number(size) : NaN;
+
+    if (
+      !Number.isSafeInteger(expiresAt) ||
+      expiresAt <= Math.floor(Date.now() / 1000) ||
+      !Number.isSafeInteger(signedSize) ||
+      signedSize <= 0 ||
+      signedSize > this.maxFileSize ||
+      typeof sig !== 'string' ||
+      !/^[0-9a-f]{64}$/i.test(sig) ||
+      !timingSafeEqual(
+        this.signLocalUpload(objectKey, expiresAt, signedSize),
+        Buffer.from(sig, 'hex'),
+      )
+    ) {
+      throw new ForbiddenException('Invalid or expired local upload signature');
+    }
+
+    return signedSize;
+  }
+
+  private signLocalUpload(
+    objectKey: string,
+    exp: number,
+    size: number,
+  ): Buffer {
+    return createHmac(
+      'sha256',
+      this.configService.getOrThrow('auth.secret', { infer: true }),
+    )
+      .update(`${objectKey}:${exp}:${size}`)
+      .digest();
+  }
+
+  private mediaUrl(
+    route: 'local-upload' | 'local-files' | 'post-files',
+    objectKey: string,
+  ): string {
     const backendDomain = (
       this.configService.get('app.backendDomain', { infer: true }) ??
       'http://localhost:3000'
@@ -109,13 +346,7 @@ export class MediaService {
     const apiPrefix =
       this.configService.get('app.apiPrefix', { infer: true }) ?? 'api';
 
-    return {
-      uploadUrl: `${backendDomain}/${apiPrefix}/v1/media/local-upload/${objectKey}`,
-      objectKey,
-      cdnUrl: `${backendDomain}/${apiPrefix}/v1/media/local-files/${objectKey}`,
-      expiresIn,
-      driver: FileDriver.LOCAL,
-    };
+    return `${backendDomain}/${apiPrefix}/v1/media/${route}/${objectKey}`;
   }
 
   getS3Client(): S3Client {
@@ -177,11 +408,11 @@ export class MediaService {
   }
 
   resolveSafeLocalPath(objectKey: string): string {
-    const normalized = path
-      .normalize(objectKey)
-      .replace(/^(\.\.(\/|\\|$))+/, '');
-    const fullPath = path.resolve(this.localRootDir, normalized);
-    if (!fullPath.startsWith(this.localRootDir + path.sep)) {
+    const fullPath = path.resolve(this.localRootDir, objectKey);
+    if (
+      path.relative(this.localRootDir, fullPath) !== objectKey ||
+      !fullPath.startsWith(this.localRootDir + path.sep)
+    ) {
       throw new BadRequestException('Invalid media object key');
     }
     return fullPath;

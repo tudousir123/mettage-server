@@ -4,6 +4,7 @@ import { IPaginationOptions } from '../../../utils/types/pagination-options';
 import { User } from '../../domain/user';
 
 import { FilterUserDto, SortUserDto } from '../../dto/query-user.dto';
+import type { UserMeResponseDto } from '../../dto/user-me-response.dto';
 
 export abstract class UserRepository {
   abstract create(
@@ -21,6 +22,8 @@ export abstract class UserRepository {
   }): Promise<User[]>;
 
   abstract findById(id: User['id']): Promise<NullableType<User>>;
+  abstract existsById(id: User['id']): Promise<boolean>;
+  abstract findOwnedPets(id: User['id']): Promise<UserMeResponseDto['pets']>;
   abstract findByIds(ids: User['id'][]): Promise<User[]>;
   abstract findByEmail(email: User['email']): Promise<NullableType<User>>;
   abstract findBySocialIdAndProvider({
@@ -37,4 +40,5 @@ export abstract class UserRepository {
   ): Promise<User | null>;
 
   abstract remove(id: User['id']): Promise<void>;
+  abstract softDeleteAccount(id: User['id']): Promise<void>;
 }

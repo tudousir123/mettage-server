@@ -1,3 +1,4 @@
+import { MediaService } from '../media/media.service';
 import {
   ForbiddenException,
   Injectable,
@@ -16,6 +17,7 @@ import { HydratedPost, hydratePosts } from './post-hydrator.helper';
 @Injectable()
 export class PostsService {
   constructor(
+    private readonly mediaService: MediaService,
     @InjectRepository(PostEntity)
     private readonly postRepo: Repository<PostEntity>,
     @InjectRepository(PostPetLinkEntity)
@@ -50,11 +52,21 @@ export class PostsService {
         authorUserId,
         authorPetId: dto.authorPetId,
         content: dto.content?.trim() ?? '',
-        mediaItems: dto.mediaItems ?? [],
+        mediaItems: [],
         visibility: dto.visibility ?? PostVisibility.PUBLIC,
         locationTag: dto.locationTag?.trim() ?? '',
       });
       const persisted = await manager.save(PostEntity, post);
+      if (dto.mediaItems?.length) {
+        persisted.mediaItems = await this.mediaService.bindPostMedia(
+          manager,
+          persisted,
+          dto.mediaItems,
+        );
+        await manager.update(PostEntity, persisted.id, {
+          mediaItems: persisted.mediaItems,
+        });
+      }
 
       const links = normalizedLinked.map((petId) =>
         manager.create(PostPetLinkEntity, {
@@ -113,8 +125,6 @@ export class PostsService {
     authorUserId: number,
     dto: UpdatePostDto,
   ): Promise<HydratedPost> {
-    const post = await this.findOwnedPost(postId, authorUserId);
-
     let normalizedLinked: string[] | undefined;
     if (dto.linkedPetIds !== undefined) {
       normalizedLinked = Array.from(new Set(dto.linkedPetIds));
@@ -124,6 +134,19 @@ export class PostsService {
     }
 
     const updatedPost = await this.dataSource.transaction(async (manager) => {
+      const post = await manager.findOne(PostEntity, {
+        where: { id: postId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!post) {
+        throw new NotFoundException('Post not found');
+      }
+      if (post.authorUserId !== authorUserId) {
+        throw new ForbiddenException('You can only modify your own posts');
+      }
+
+      const visibilityChanged =
+        dto.visibility !== undefined && dto.visibility !== post.visibility;
       if (dto.content !== undefined) {
         post.content = dto.content.trim();
       }
@@ -133,8 +156,12 @@ export class PostsService {
       if (dto.locationTag !== undefined) {
         post.locationTag = dto.locationTag.trim();
       }
-      if (dto.mediaItems !== undefined) {
-        post.mediaItems = dto.mediaItems;
+      if (dto.mediaItems !== undefined || visibilityChanged) {
+        post.mediaItems = await this.mediaService.bindPostMedia(
+          manager,
+          post,
+          dto.mediaItems ?? post.mediaItems,
+        );
       }
       const persisted = await manager.save(PostEntity, post);
 

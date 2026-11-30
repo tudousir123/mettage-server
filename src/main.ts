@@ -5,6 +5,8 @@ import {
   ValidationPipe,
   VersioningType,
 } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { configureMediaBodyParsing } from './media/configure-media-body-parsing';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory, Reflector } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
@@ -15,7 +17,9 @@ import { AllConfigType } from './config/config.type';
 import { ResolvePromisesInterceptor } from './utils/serializer.interceptor';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bodyParser: false,
+  });
   useContainer(app.select(AppModule), { fallbackOnErrors: true });
   const configService = app.get(ConfigService<AllConfigType>);
 
@@ -34,12 +38,9 @@ async function bootstrap() {
   });
 
   app.enableShutdownHooks();
-  app.setGlobalPrefix(
-    configService.getOrThrow('app.apiPrefix', { infer: true }),
-    {
-      exclude: ['/'],
-    },
-  );
+  const apiPrefix = configService.getOrThrow('app.apiPrefix', { infer: true });
+  configureMediaBodyParsing(app, apiPrefix);
+  app.setGlobalPrefix(apiPrefix, { exclude: ['/'] });
   app.enableVersioning({
     type: VersioningType.URI,
   });

@@ -1,10 +1,12 @@
 import { In, Repository } from 'typeorm';
+import { isManagedPostMediaKey } from '../media/post-media-key';
 import { PostLikeEntity } from '../interactions/entities/post-like.entity';
 import { PetEntity } from '../pets/entities/pet.entity';
 import { PostPetLinkEntity } from './entities/post-pet-link.entity';
 import {
   PostEntity,
   PostMediaItem,
+  PostMediaKind,
   PostVisibility,
 } from './entities/post.entity';
 
@@ -95,7 +97,15 @@ export async function hydratePosts(options: {
     authorPet: petMap.get(post.authorPetId) ?? null,
     linkedPetIds: linkMap.get(post.id) ?? [],
     content: post.content,
-    mediaItems: post.mediaItems ?? [],
+    mediaItems:
+      post.visibility === PostVisibility.PRIVATE
+        ? (post.mediaItems ?? []).filter(
+            (item) =>
+              item.kind === PostMediaKind.PRESET ||
+              (item.kind === PostMediaKind.REMOTE_URL &&
+                isManagedPostMediaKey(item.key)),
+          )
+        : (post.mediaItems ?? []),
     visibility: post.visibility,
     locationTag: post.locationTag,
     likeCount: post.likeCount,

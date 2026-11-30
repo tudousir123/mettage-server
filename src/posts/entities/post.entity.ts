@@ -72,7 +72,7 @@ export class PostEntity {
   @Column({ type: 'integer', default: 0 })
   commentCount: number;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ type: 'timestamp', precision: 3 })
   createdAt: Date;
 
   @UpdateDateColumn()

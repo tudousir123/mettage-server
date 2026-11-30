@@ -6,13 +6,13 @@
 # `npm run lint`, `npm run build`, and the file-assertion jest spec.
 # Bounded cleanup restores the source tree on exit, success or fail.
 #
-# Usage: bash test/generators/run-static.sh <relational|document>
+# Usage: bash test/generators/run-static.sh relational
 
 set -euo pipefail
 
 VARIANT="${1:-}"
-if [[ "$VARIANT" != "relational" && "$VARIANT" != "document" ]]; then
-  echo "✗ Usage: $0 <relational|document>" >&2
+if [[ "$VARIANT" != "relational" ]]; then
+  echo "✗ Usage: $0 relational" >&2
   exit 2
 fi
 

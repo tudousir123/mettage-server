@@ -36,6 +36,8 @@ NestJS + TypeORM + PostgreSQL + Redis + Alibaba Cloud OSS (S3-compatible) backen
    # Health Check: http://localhost:3000/api/v1/health
    ```
 
+For fresh production deployments, run `npm run migration:run` to initialize the schema and required `role` and `status` rows. Use `npm run seed:run:relational` only to populate local or demo data.
+
 ## Alibaba Cloud OSS Configuration (Staging / Production)
 
 Switch `FILE_DRIVER` from `local` to `s3-presigned` in `.env` and fill in your RAM access keys and OSS bucket details:
@@ -47,11 +49,14 @@ SECRET_ACCESS_KEY=your_aliyun_access_key_secret
 AWS_S3_REGION=oss-cn-shanghai
 AWS_S3_ENDPOINT=https://oss-cn-shanghai.aliyuncs.com
 AWS_DEFAULT_S3_BUCKET=mettage-media
+AWS_POST_MEDIA_BUCKET=mettage-post-media
 AWS_S3_CDN_DOMAIN=https://cdn.mettage.com
 FILE_MAX_SIZE=10485760
 ```
 
 > **Note**: Do not include the bucket name in `AWS_S3_ENDPOINT`. The server configures `@aws-sdk/client-s3` with `forcePathStyle: false` (virtual-hosted style) and `requestChecksumCalculation: 'WHEN_REQUIRED'` as required by Alibaba Cloud OSS. Remember to configure CORS on your OSS bucket to allow `PUT` from the iOS client.
+
+Use a separate private bucket for `AWS_POST_MEDIA_BUCKET` and keep it outside the public CDN configuration. For post uploads, the returned `cdnUrl` points to the API. The iOS image loader must send the owner's Bearer token for private images and unpublished previews. See [Post media storage and access](docs/post-media.md) for setup and legacy URL migration.
 
 ## Production Deployment (Docker Compose)
 

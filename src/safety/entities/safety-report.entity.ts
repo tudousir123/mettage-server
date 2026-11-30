@@ -50,6 +50,15 @@ export class SafetyReportEntity {
   @Column({ type: 'varchar', length: 24, default: ReportStatus.PENDING })
   status: ReportStatus;
 
+  @Column({ type: 'integer', nullable: true })
+  reviewedByUserId: number | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  reviewedAt: Date | null;
+
+  @Column({ type: 'text', nullable: true })
+  resolutionNote: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 }

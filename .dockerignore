@@ -2,3 +2,10 @@
 /.data
 /dist
 /files
+.env
+.env.*
+!.env.example
+.git
+.zcode
+coverage
+*.log
