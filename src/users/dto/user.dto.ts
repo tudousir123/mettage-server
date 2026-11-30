@@ -1,11 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsNotEmpty } from 'class-validator';
+import { IsInt, Min } from 'class-validator';
 
 export class UserDto {
   @ApiProperty({
-    type: String,
-    example: 'userId',
+    type: Number,
+    example: 1,
   })
-  @IsNotEmpty()
-  id: string | number;
+  @IsInt()
+  @Min(1)
+  id: number;
 }
