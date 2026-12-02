@@ -6,6 +6,9 @@ import { CommentEntity } from '../../../../../interactions/entities/comment.enti
 import { PetEntity } from '../../../../../pets/entities/pet.entity';
 import { PostEntity } from '../../../../../posts/entities/post.entity';
 import { SessionEntity } from '../../../../../session/infrastructure/persistence/relational/entities/session.entity';
+import { SpeciesRequestEntity } from '../../../../../species-requests/entities/species-request.entity';
+import { UserBlockEntity } from '../../../../../safety/entities/user-block.entity';
+import { WalkSessionEntity } from '../../../../../walks/entities/walk-session.entity';
 import { UserEntity } from '../entities/user.entity';
 import { NullableType } from '../../../../../utils/types/nullable.type';
 import { FilterUserDto, SortUserDto } from '../../../../dto/query-user.dto';
@@ -13,6 +16,7 @@ import { User } from '../../../../domain/user';
 import { UserRepository } from '../../user.repository';
 import { UserMapper } from '../mappers/user.mapper';
 import { IPaginationOptions } from '../../../../../utils/types/pagination-options';
+import type { UserDataExportData } from '../../../../dto/user-data-export.dto';
 
 @Injectable()
 export class UsersRelationalRepository implements UserRepository {
@@ -198,5 +202,130 @@ export class UsersRelationalRepository implements UserRepository {
         deletedAt: IsNull(),
       });
     });
+  }
+
+  // Column whitelists are the GDPR red line: password hashes and session
+  // material are never selected, so they cannot leak into the export.
+  async exportMyData(id: User['id']): Promise<UserDataExportData | null> {
+    const manager = this.usersRepository.manager;
+
+    const userEntity = await manager.findOne(UserEntity, {
+      where: { id: Number(id), deletedAt: IsNull() },
+      select: {
+        id: true,
+        email: true,
+        provider: true,
+        socialId: true,
+        firstName: true,
+        lastName: true,
+        displayName: true,
+        handle: true,
+        region: true,
+        locale: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
+    if (!userEntity) {
+      return null;
+    }
+
+    const [pets, posts, walks, blocks, speciesRequests] = await Promise.all([
+      manager.find(PetEntity, {
+        where: { ownerId: Number(id), deletedAt: IsNull() },
+        order: { createdAt: 'ASC' },
+        select: {
+          id: true,
+          nickname: true,
+          species: true,
+          breed: true,
+          gender: true,
+          birthday: true,
+          bio: true,
+          avatarUrl: true,
+          avatarColorHex: true,
+          followerCount: true,
+          followingCount: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+      manager.find(PostEntity, {
+        where: { authorUserId: Number(id), deletedAt: IsNull() },
+        order: { createdAt: 'ASC' },
+        select: {
+          id: true,
+          authorPetId: true,
+          content: true,
+          mediaItems: true,
+          visibility: true,
+          locationTag: true,
+          likeCount: true,
+          commentCount: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+      manager.find(WalkSessionEntity, {
+        where: { ownerId: Number(id) },
+        order: { startedAt: 'ASC' },
+        select: {
+          id: true,
+          petIds: true,
+          postId: true,
+          startedAt: true,
+          endedAt: true,
+          distanceMeters: true,
+          durationSeconds: true,
+          visibility: true,
+          trimHomePrivacy: true,
+          routePoints: true,
+          photoSpots: true,
+          caption: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+      // Outgoing blocks only: who blocked this user is another person's data.
+      manager.find(UserBlockEntity, {
+        where: { blockerUserId: Number(id) },
+        order: { createdAt: 'ASC' },
+        select: { blockedUserId: true, createdAt: true },
+      }),
+      manager.find(SpeciesRequestEntity, {
+        where: { ownerId: Number(id) },
+        order: { createdAt: 'ASC' },
+        select: {
+          id: true,
+          speciesName: true,
+          note: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+    ]);
+
+    return {
+      user: {
+        id: userEntity.id,
+        email: userEntity.email ?? null,
+        provider: userEntity.provider,
+        socialId: userEntity.socialId ?? null,
+        firstName: userEntity.firstName ?? null,
+        lastName: userEntity.lastName ?? null,
+        displayName: userEntity.displayName ?? null,
+        handle: userEntity.handle,
+        region: userEntity.region,
+        locale: userEntity.locale,
+        createdAt: userEntity.createdAt,
+        updatedAt: userEntity.updatedAt,
+      },
+      pets,
+      posts,
+      walks,
+      blocks,
+      speciesRequests,
+    };
   }
 }

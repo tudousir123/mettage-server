@@ -18,6 +18,7 @@ import {
 import type { JwtPayloadType } from '../auth/strategies/types/jwt-payload.type';
 import type { RequestWithUser } from '../utils/types/request-with-user.type';
 import { UserMeResponseDto } from './dto/user-me-response.dto';
+import { UserDataExportDto } from './dto/user-data-export.dto';
 import { UsersService } from './users.service';
 
 @ApiBearerAuth()
@@ -37,6 +38,17 @@ export class UsersMeController {
   @ApiOkResponse({ type: UserMeResponseDto })
   getMe(@Request() request: RequestWithUser<JwtPayloadType>) {
     return this.usersService.getProfileWithPets(request.user.id);
+  }
+
+  @Get('me/export')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Export current user personal data archive (GDPR Article 20 portability)',
+  })
+  @ApiOkResponse({ type: UserDataExportDto })
+  exportMyData(@Request() request: RequestWithUser<JwtPayloadType>) {
+    return this.usersService.exportMyData(request.user.id);
   }
 
   @Delete('me')

@@ -20,6 +20,7 @@ import { Role } from '../roles/domain/role';
 import { Status } from '../statuses/domain/status';
 import { UserMeResponseDto } from './dto/user-me-response.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import type { UserDataExportDto } from './dto/user-data-export.dto';
 
 @Injectable()
 export class UsersService {
@@ -336,5 +337,14 @@ export class UsersService {
 
   async softDeleteAccount(id: User['id']): Promise<void> {
     await this.usersRepository.softDeleteAccount(id);
+  }
+
+  async exportMyData(id: User['id']): Promise<UserDataExportDto | null> {
+    const data = await this.usersRepository.exportMyData(id);
+    if (!data) {
+      return null;
+    }
+
+    return { exportedAt: new Date().toISOString(), ...data };
   }
 }

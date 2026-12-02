@@ -5,6 +5,7 @@ import { User } from '../../domain/user';
 
 import { FilterUserDto, SortUserDto } from '../../dto/query-user.dto';
 import type { UserMeResponseDto } from '../../dto/user-me-response.dto';
+import type { UserDataExportData } from '../../dto/user-data-export.dto';
 
 export abstract class UserRepository {
   abstract create(
@@ -41,4 +42,5 @@ export abstract class UserRepository {
 
   abstract remove(id: User['id']): Promise<void>;
   abstract softDeleteAccount(id: User['id']): Promise<void>;
+  abstract exportMyData(id: User['id']): Promise<UserDataExportData | null>;
 }
