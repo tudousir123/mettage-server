@@ -33,6 +33,9 @@ import { PetsModule } from './pets/pets.module';
 import { PostsModule } from './posts/posts.module';
 import { InteractionsModule } from './interactions/interactions.module';
 import { FeedModule } from './feed/feed.module';
+import { MapModule } from './map/map.module';
+import { WalksModule } from './walks/walks.module';
+import { SpeciesRequestsModule } from './species-requests/species-requests.module';
 
 @Module({
   imports: [
@@ -90,6 +93,9 @@ import { FeedModule } from './feed/feed.module';
     PostsModule,
     InteractionsModule,
     FeedModule,
+    MapModule,
+    WalksModule,
+    SpeciesRequestsModule,
     AuthModule,
     AuthFacebookModule,
     AuthGoogleModule,

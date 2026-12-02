@@ -4,14 +4,16 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import {
   applyKeysetCursor,
   buildCursorPage,
 } from '../common/utils/cursor-pagination';
 import { PetEntity } from '../pets/entities/pet.entity';
+import { UserEntity } from '../users/infrastructure/persistence/relational/entities/user.entity';
 import { PostEntity, PostVisibility } from '../posts/entities/post.entity';
 import {
   HydratedPetSummary,
@@ -56,6 +58,7 @@ export class InteractionsService {
     await this.verifyAccessiblePost(postId, userId);
 
     return this.dataSource.transaction(async (manager) => {
+      await this.lockActivePets(manager, [pet.id], userId);
       const delRes = await manager.delete(PostLikeEntity, {
         postId,
         likerPetId: pet.id,
@@ -154,6 +157,7 @@ export class InteractionsService {
     await this.verifyAccessiblePost(postId, userId);
 
     const saved = await this.dataSource.transaction(async (manager) => {
+      await this.lockActivePets(manager, [pet.id], userId);
       const comment = manager.create(CommentEntity, {
         postId,
         authorUserId: userId,
@@ -223,6 +227,7 @@ export class InteractionsService {
     }
 
     return this.dataSource.transaction(async (manager) => {
+      await this.lockActivePets(manager, [followerPet.id, targetPetId], userId);
       const followerPetId = followerPet.id;
       const delRes = await manager.delete(PetFollowEntity, {
         followerPetId,
@@ -270,6 +275,33 @@ export class InteractionsService {
         followingCount: updatedFollower.followingCount,
       };
     });
+  }
+
+  private async lockActivePets(
+    manager: EntityManager,
+    petIds: string[],
+    ownerId: number,
+  ) {
+    const owner = await manager
+      .getRepository(UserEntity)
+      .createQueryBuilder('owner')
+      .where('owner.id = :ownerId', { ownerId })
+      .setLock('pessimistic_read')
+      .getOne();
+    if (!owner) throw new UnauthorizedException('Account is no longer active');
+    // The profile deletion transaction acquires these locks before removing
+    // relations. Recheck after waiting so an in-flight request cannot restore
+    // a like, follow, or comment for a now-deleted pet.
+    const pets = await manager
+      .getRepository(PetEntity)
+      .createQueryBuilder('pet')
+      .where('pet.id IN (:...petIds)', { petIds })
+      .orderBy('pet.id', 'ASC')
+      .setLock('pessimistic_write')
+      .getMany();
+    if (pets.length !== new Set(petIds).size) {
+      throw new NotFoundException('Pet not found');
+    }
   }
 
   private async verifyOwnedPet(

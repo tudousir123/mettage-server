@@ -22,6 +22,8 @@ import {
   UpdatePetDto,
 } from './dto/pet.dto';
 import { PetEntity, PetGender, PetSpecies } from './entities/pet.entity';
+import { softDeletePet } from './soft-delete-pet.helper';
+import { transactionWithDeadlockRetry } from './transaction-retry.helper';
 
 @Injectable()
 export class PetsService {
@@ -114,39 +116,50 @@ export class PetsService {
     ownerId: number,
     dto: UpdatePetDto,
   ): Promise<PetEntity> {
-    const pet = await this.findOwnedPet(petId, ownerId);
+    return this.petRepo.manager.transaction(async (manager) => {
+      const pet = await manager
+        .getRepository(PetEntity)
+        .createQueryBuilder('pet')
+        .where('pet.id = :petId', { petId })
+        .setLock('pessimistic_write')
+        .getOne();
+      if (!pet) throw new NotFoundException('Pet not found');
+      if (pet.ownerId !== ownerId)
+        throw new ForbiddenException('You do not own this pet');
 
-    if (dto.nickname !== undefined) {
-      pet.nickname = dto.nickname.trim();
-    }
-    if (dto.species !== undefined) {
-      pet.species = dto.species;
-    }
-    if (dto.breed !== undefined) {
-      pet.breed = dto.breed.trim();
-    }
-    if (dto.gender !== undefined) {
-      pet.gender = dto.gender;
-    }
-    if (dto.birthday !== undefined) {
-      pet.birthday = dto.birthday ? new Date(dto.birthday) : null;
-    }
-    if (dto.bio !== undefined) {
-      pet.bio = dto.bio.trim();
-    }
-    if (dto.avatarUrl !== undefined) {
-      pet.avatarUrl = dto.avatarUrl;
-    }
-    if (dto.avatarColorHex !== undefined) {
-      pet.avatarColorHex = dto.avatarColorHex;
-    }
+      if (dto.nickname !== undefined) {
+        pet.nickname = dto.nickname.trim();
+      }
+      if (dto.species !== undefined) {
+        pet.species = dto.species;
+      }
+      if (dto.breed !== undefined) {
+        pet.breed = dto.breed.trim();
+      }
+      if (dto.gender !== undefined) {
+        pet.gender = dto.gender;
+      }
+      if (dto.birthday !== undefined) {
+        pet.birthday = dto.birthday ? new Date(dto.birthday) : null;
+      }
+      if (dto.bio !== undefined) {
+        pet.bio = dto.bio.trim();
+      }
+      if (dto.avatarUrl !== undefined) {
+        pet.avatarUrl = dto.avatarUrl;
+      }
+      if (dto.avatarColorHex !== undefined) {
+        pet.avatarColorHex = dto.avatarColorHex;
+      }
 
-    return this.petRepo.save(pet);
+      return manager.save(PetEntity, pet);
+    });
   }
 
   async remove(petId: string, ownerId: number): Promise<void> {
-    await this.findOwnedPet(petId, ownerId);
-    await this.petRepo.softDelete({ id: petId });
+    await transactionWithDeadlockRetry(this.petRepo.manager, (manager) =>
+      softDeletePet(manager, petId, ownerId),
+    );
   }
 
   async getTimeline(

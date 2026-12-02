@@ -182,6 +182,17 @@ export class UsersRelationalRepository implements UserRepository {
         ownerId: id,
         deletedAt: IsNull(),
       });
+      // Erase precise location history and pending submissions on account closure.
+      await manager.query('DELETE FROM walk_sessions WHERE "ownerId" = $1', [
+        id,
+      ]);
+      await manager.query('DELETE FROM species_requests WHERE "ownerId" = $1', [
+        id,
+      ]);
+      await manager.query(
+        'DELETE FROM pet_spots_curated WHERE "ownerId" = $1',
+        [id],
+      );
       await manager.softDelete(SessionEntity, {
         user: { id },
         deletedAt: IsNull(),

@@ -11,8 +11,17 @@ export function configureMediaBodyParsing(
     req.headers['content-type']?.split(';', 1)[0].trim().toLowerCase() ===
       contentType;
 
+  const isWalk = (req: Request) =>
+    req.method === 'POST' &&
+    req.path.toLowerCase().replace(/\/$/, '') ===
+      `/${apiPrefix}/v1/walks`.toLowerCase();
   app.useBodyParser('json', {
-    type: (req: Request) => shouldParse(req, 'application/json'),
+    limit: '2mb',
+    type: (req: Request) => isWalk(req) && shouldParse(req, 'application/json'),
+  });
+  app.useBodyParser('json', {
+    type: (req: Request) =>
+      !isWalk(req) && shouldParse(req, 'application/json'),
   });
   app.useBodyParser('urlencoded', {
     extended: true,

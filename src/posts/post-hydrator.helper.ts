@@ -1,4 +1,5 @@
 import { In, Repository } from 'typeorm';
+import { WalkSessionEntity } from '../walks/entities/walk-session.entity';
 import { isManagedPostMediaKey } from '../media/post-media-key';
 import { PostLikeEntity } from '../interactions/entities/post-like.entity';
 import { PetEntity } from '../pets/entities/pet.entity';
@@ -23,6 +24,7 @@ export interface HydratedPetSummary {
 
 export interface HydratedPost {
   id: string;
+  walkId?: string;
   authorUserId: number;
   authorPetId: string;
   authorPet: HydratedPetSummary | null;
@@ -66,7 +68,7 @@ export async function hydratePosts(options: {
   const postIds = posts.map((p) => p.id);
   const authorPetIds = Array.from(new Set(posts.map((p) => p.authorPetId)));
 
-  const [pets, links, likes] = await Promise.all([
+  const [pets, links, likes, walks] = await Promise.all([
     petRepo.find({ where: { id: In(authorPetIds) } }),
     linkRepo.find({ where: { postId: In(postIds) } }),
     viewerPetId
@@ -74,6 +76,10 @@ export async function hydratePosts(options: {
           where: { postId: In(postIds), likerPetId: viewerPetId },
         })
       : Promise.resolve([]),
+    petRepo.manager.getRepository(WalkSessionEntity).find({
+      where: { postId: In(postIds) },
+      select: { id: true, postId: true },
+    }),
   ]);
 
   const petMap = new Map<string, HydratedPetSummary>();
@@ -88,10 +94,12 @@ export async function hydratePosts(options: {
     linkMap.set(link.postId, arr);
   }
 
+  const walkMap = new Map(walks.map((walk) => [walk.postId, walk.id]));
   const likedPostSet = new Set(likes.map((l) => l.postId));
 
   return posts.map((post) => ({
     id: post.id,
+    ...(walkMap.has(post.id) ? { walkId: walkMap.get(post.id) } : {}),
     authorUserId: post.authorUserId,
     authorPetId: post.authorPetId,
     authorPet: petMap.get(post.authorPetId) ?? null,
