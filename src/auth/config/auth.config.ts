@@ -59,6 +59,10 @@ class EnvironmentVariablesValidator {
   @IsBooleanString()
   @IsOptional()
   AUTH_UNIFORM_ERRORS: string;
+
+  @IsBooleanString()
+  @IsOptional()
+  AUTH_SKIP_EMAIL_CONFIRM: string;
 }
 
 export default registerAs<AuthConfig>('auth', () => {
@@ -76,5 +80,6 @@ export default registerAs<AuthConfig>('auth', () => {
     confirmEmailExpires: process.env
       .AUTH_CONFIRM_EMAIL_TOKEN_EXPIRES_IN as ms.StringValue,
     uniformErrors: process.env.AUTH_UNIFORM_ERRORS === 'true',
+    skipEmailConfirm: process.env.AUTH_SKIP_EMAIL_CONFIRM === 'true',
   };
 });

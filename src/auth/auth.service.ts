@@ -198,6 +198,9 @@ export class AuthService {
   }
 
   async register(dto: AuthRegisterLoginDto): Promise<void> {
+    const skipEmailConfirm = this.configService.get('auth.skipEmailConfirm', {
+      infer: true,
+    });
     const user = await this.usersService.create({
       ...dto,
       email: dto.email,
@@ -205,9 +208,13 @@ export class AuthService {
         id: RoleEnum.user,
       },
       status: {
-        id: StatusEnum.inactive,
+        id: skipEmailConfirm ? StatusEnum.active : StatusEnum.inactive,
       },
     });
+
+    if (skipEmailConfirm) {
+      return;
+    }
 
     const hash = await this.jwtService.signAsync(
       {
