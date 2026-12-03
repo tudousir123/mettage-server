@@ -19,7 +19,6 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { Readable } from 'node:stream';
 import { AllConfigType } from '../config/config.type';
 import { FileDriver } from '../files/config/file-config.type';
 import {
@@ -252,19 +251,46 @@ export class MediaService {
     }
   }
 
-  async openRemotePostMedia(key: string): Promise<Readable> {
-    const response = await this.getS3Client()
-      .send(new GetObjectCommand({ Bucket: this.postMediaBucket, Key: key }))
-      .catch((error: unknown) => {
-        if (error instanceof Error && error.name === 'NoSuchKey') {
-          throw new NotFoundException();
-        }
-        throw error;
-      });
-    if (!(response.Body instanceof Readable)) {
+  async createPresignedPostMediaRead(
+    key: string,
+    variant?: unknown,
+  ): Promise<string> {
+    // Managed post media only permits image extensions; never process arbitrary files.
+    if (!isManagedPostMediaKey(key)) {
       throw new NotFoundException();
     }
-    return response.Body;
+    if (
+      variant !== undefined &&
+      variant !== 'original' &&
+      variant !== 'thumb'
+    ) {
+      throw new BadRequestException('Unsupported media variant');
+    }
+    const command = new GetObjectCommand({
+      Bucket: this.postMediaBucket,
+      Key: key,
+    });
+    if (variant === 'thumb') {
+      // Build runs before the presigner's awsAuthMiddleware interception. OSS
+      // requires x-oss-process in the canonical query, never appended after signing.
+      command.middlewareStack.add(
+        (next) => (args) => {
+          const request = args.request as {
+            query?: Record<string, string | string[]>;
+          };
+          request.query = {
+            ...request.query,
+            'x-oss-process':
+              'image/resize,w_720,m_lfit/quality,q_82/auto-orient,1',
+          };
+          return next(args);
+        },
+        { step: 'build', name: 'postMediaThumbnail' },
+      );
+    }
+    // Existing URLs remain bearer capabilities until this expiry even if the
+    // post becomes private/deleted after authorization.
+    return getSignedUrl(this.getS3Client(), command, { expiresIn: 300 });
   }
 
   private getManagedKey(item: PostMediaItem): string | undefined {

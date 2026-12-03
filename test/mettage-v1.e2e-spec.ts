@@ -3,6 +3,7 @@ process.env.DATABASE_NAME = process.env.TEST_DATABASE_NAME || 'mettage_test';
 process.env.DATABASE_SYNCHRONIZE = 'false';
 process.env.REDIS_DB = process.env.TEST_REDIS_DB || '15';
 process.env.FILE_DRIVER = 'local';
+process.env.AUTH_SKIP_EMAIL_CONFIRM = 'false';
 
 import 'dotenv/config';
 import {
@@ -24,6 +25,7 @@ import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module';
 import { AllConfigType } from '../src/config/config.type';
 import { RoleEnum } from '../src/roles/roles.enum';
+import { StatusEnum } from '../src/statuses/statuses.enum';
 import { UserEntity } from '../src/users/infrastructure/persistence/relational/entities/user.entity';
 import { ResolvePromisesInterceptor } from '../src/utils/serializer.interceptor';
 import validationOptions from '../src/utils/validation-options';
@@ -136,7 +138,7 @@ describe('Mettage V1 API (E2E)', () => {
     await request(app.getHttpServer()).get('/docs').expect(200);
   });
 
-  it('should support auth lifecycle: register, login, profile update, refresh rotation, and /users/me', async () => {
+  it('should support auth lifecycle: register, require activation, login, profile update, refresh rotation, and /users/me', async () => {
     await request(app.getHttpServer())
       .post('/api/v1/auth/email/register')
       .send({
@@ -163,6 +165,23 @@ describe('Mettage V1 API (E2E)', () => {
       })
       .expect(204);
 
+    const users = dataSource.getRepository(UserEntity);
+    for (const email of ['usera@mettage.test', 'userb@mettage.test']) {
+      const user = await users.findOneByOrFail({ email });
+      expect(user.status?.id).toBe(StatusEnum.inactive);
+      const unconfirmedLogin = await request(app.getHttpServer())
+        .post('/api/v1/auth/email/login')
+        .send({ email, password: 'password123' })
+        .expect(422);
+      expect(unconfirmedLogin.body.errors).toEqual({
+        email: 'emailNotConfirmed',
+      });
+      expect(unconfirmedLogin.body.token).toBeUndefined();
+
+      // Activate fixtures in the guarded test database without bypassing the gate.
+      await users.update(user.id, { status: { id: StatusEnum.active } });
+    }
+
     const loginA = await request(app.getHttpServer())
       .post('/api/v1/auth/email/login')
       .send({ email: 'usera@mettage.test', password: 'password123' })
@@ -171,6 +190,8 @@ describe('Mettage V1 API (E2E)', () => {
     userAToken = loginA.body.token;
     userARefreshToken = loginA.body.refreshToken;
     userAId = loginA.body.user.id;
+    expect(userAToken).toEqual(expect.any(String));
+    expect(userARefreshToken).toEqual(expect.any(String));
     expect(loginA.body.user.displayName).toBe('林小满');
     expect(loginA.body.user.handle).toMatch(/^@user_/);
 
@@ -181,6 +202,7 @@ describe('Mettage V1 API (E2E)', () => {
 
     userBToken = loginB.body.token;
     userBId = loginB.body.user.id;
+    expect(userBToken).toEqual(expect.any(String));
 
     const patchRes = await request(app.getHttpServer())
       .patch('/api/v1/auth/me')
@@ -625,10 +647,21 @@ describe('Mettage V1 API (E2E)', () => {
       email: adminCredentials.email,
     });
     await users.update(admin.id, { role: { id: RoleEnum.admin } });
+    expect(admin.status?.id).toBe(StatusEnum.inactive);
+    const unconfirmedAdminLogin = await request(app.getHttpServer())
+      .post('/api/v1/auth/email/login')
+      .send(adminCredentials)
+      .expect(422);
+    expect(unconfirmedAdminLogin.body.errors).toEqual({
+      email: 'emailNotConfirmed',
+    });
+    expect(unconfirmedAdminLogin.body.token).toBeUndefined();
+    await users.update(admin.id, { status: { id: StatusEnum.active } });
     const adminLogin = await request(app.getHttpServer())
       .post('/api/v1/auth/email/login')
       .send(adminCredentials)
       .expect(200);
+    expect(adminLogin.body.token).toEqual(expect.any(String));
     const adminAuthorization = `Bearer ${adminLogin.body.token}`;
     const post = await request(app.getHttpServer())
       .post('/api/v1/posts')

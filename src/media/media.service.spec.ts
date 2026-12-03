@@ -5,7 +5,7 @@ import {
   PayloadTooLargeException,
   UnprocessableEntityException,
 } from '@nestjs/common';
-import { createHmac } from 'crypto';
+import { createHash, createHmac } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { FileDriver } from '../files/config/file-config.type';
 import { MediaScene } from './dto/presign-media.dto';
@@ -44,7 +44,118 @@ function makeService(config: Record<string, unknown>) {
   return { service, uploadRepo, postRepo };
 }
 
+// Independently reconstruct the AWS V4 canonical request, rather than mocking
+// getSignedUrl: a parameter appended after signing must fail this assertion.
+function calculateGetSignature(url: URL, secret: string): string {
+  const encode = (value: string) =>
+    encodeURIComponent(value).replace(
+      /[!'()*]/g,
+      (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+    );
+  const query = Array.from(url.searchParams.entries())
+    .filter(([name]) => name !== 'X-Amz-Signature')
+    .map(([name, value]) => [encode(name), encode(value)])
+    .sort(([a, av], [b, bv]) =>
+      a === b ? av.localeCompare(bv) : a < b ? -1 : 1,
+    )
+    .map(([name, value]) => `${name}=${value}`)
+    .join('&');
+  const canonical = [
+    'GET',
+    url.pathname,
+    query,
+    `host:${url.host}\n`,
+    'host',
+    'UNSIGNED-PAYLOAD',
+  ].join('\n');
+  const [, date, region, service, terminal] = url.searchParams
+    .get('X-Amz-Credential')!
+    .split('/');
+  const scope = [date, region, service, terminal].join('/');
+  const stringToSign = [
+    'AWS4-HMAC-SHA256',
+    url.searchParams.get('X-Amz-Date'),
+    scope,
+    createHash('sha256').update(canonical).digest('hex'),
+  ].join('\n');
+  let signingKey = Buffer.from(`AWS4${secret}`);
+  for (const value of [date, region, service, terminal]) {
+    signingKey = createHmac('sha256', signingKey).update(value).digest();
+  }
+  return createHmac('sha256', signingKey).update(stringToSign).digest('hex');
+}
+
 describe('MediaService (Alibaba Cloud OSS & Local fallback)', () => {
+  describe('post media read signatures', () => {
+    const key = 'post-media/2026/11/14635ff4-c81b-419c-8a9e-de661e560af1.jpg';
+    const secret = 'TestSecretAccessKey123456';
+    const config = {
+      'file.driver': FileDriver.S3_PRESIGNED,
+      'file.awsS3Region': 'oss-cn-hongkong',
+      'file.awsS3Endpoint': 'https://oss-cn-hongkong.aliyuncs.com',
+      'file.awsPostMediaBucket': 'mettage-post-media',
+      'file.accessKeyId': 'LTAI5tTestKeyId',
+      'file.secretAccessKey': secret,
+    };
+
+    it.each([undefined, 'original', 'thumb'])(
+      'should sign a 300-second GET for variant %s including all query parameters',
+      async (variant) => {
+        const { service } = makeService(config);
+        const url = new URL(
+          await service.createPresignedPostMediaRead(key, variant),
+        );
+        expect(url.origin).toBe(
+          'https://mettage-post-media.oss-cn-hongkong.aliyuncs.com',
+        );
+        expect(url.pathname).toBe(`/${key}`);
+        expect(url.searchParams.get('X-Amz-Expires')).toBe('300');
+        expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe('host');
+        expect(url.searchParams.get('X-Amz-Algorithm')).toBe(
+          'AWS4-HMAC-SHA256',
+        );
+        expect(url.searchParams.get('x-oss-process')).toBe(
+          variant === 'thumb'
+            ? 'image/resize,w_720,m_lfit/quality,q_82/auto-orient,1'
+            : null,
+        );
+        expect(url.searchParams.get('X-Amz-Signature')).toBe(
+          calculateGetSignature(url, secret),
+        );
+        url.searchParams.set('x-oss-process', 'image/resize,w_1');
+        expect(url.searchParams.get('X-Amz-Signature')).not.toBe(
+          calculateGetSignature(url, secret),
+        );
+      },
+    );
+
+    it('should not leak thumbnail middleware into later original requests', async () => {
+      const { service } = makeService(config);
+      await service.createPresignedPostMediaRead(key, 'thumb');
+      const original = new URL(await service.createPresignedPostMediaRead(key));
+      expect(original.searchParams.has('x-oss-process')).toBe(false);
+      expect(original.searchParams.get('X-Amz-Signature')).toBe(
+        calculateGetSignature(original, secret),
+      );
+    });
+
+    it('should reject non-image keys and unsupported variants before signing', async () => {
+      const { service } = makeService({});
+      await expect(
+        service.createPresignedPostMediaRead(
+          key.replace('.jpg', '.mp4'),
+          'thumb',
+        ),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        service.createPresignedPostMediaRead(key, 'huge'),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.createPresignedPostMediaRead(key, ['thumb']),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
   it('should configure S3Client for Alibaba Cloud OSS virtual-hosted style and presign without CRC32 checksum params', async () => {
     const { service, uploadRepo } = makeService({
       'file.driver': FileDriver.S3_PRESIGNED,

@@ -27,7 +27,6 @@ import {
 import type { Request, Response } from 'express';
 import * as fs from 'fs';
 import { extname } from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { isManagedPostMediaKey } from './post-media-key';
 import { OptionalJwtAuthGuard } from '../common/guards/optional-jwt-auth.guard';
 import { PostEntity, PostVisibility } from '../posts/entities/post.entity';
@@ -115,13 +114,17 @@ export class MediaController {
     await this.mediaService.authorizePostMediaRead(key, req.user?.id);
 
     res.setHeader('Cache-Control', 'private, no-store');
-    // Determine the MIME type from the managed extension, not upload metadata.
-    res.type(extname(key));
     if (this.mediaService.driver === FileDriver.LOCAL) {
+      // Determine the MIME type from the managed extension, not upload metadata.
+      res.type(extname(key));
       res.sendFile(this.mediaService.resolveSafeLocalPath(key));
       return;
     }
-    await pipeline(await this.mediaService.openRemotePostMedia(key), res);
+    const url = await this.mediaService.createPresignedPostMediaRead(
+      key,
+      req.query.variant,
+    );
+    res.redirect(HttpStatus.FOUND, url);
   }
 
   @ApiExcludeEndpoint()

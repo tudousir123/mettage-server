@@ -71,6 +71,19 @@ export class AuthService {
       });
     }
 
+    const skipEmailConfirm = this.configService.get('auth.skipEmailConfirm', {
+      infer: true,
+    });
+
+    if (!skipEmailConfirm && user.status?.id === StatusEnum.inactive) {
+      throw new UnprocessableEntityException({
+        status: HttpStatus.UNPROCESSABLE_ENTITY,
+        errors: {
+          email: 'emailNotConfirmed',
+        },
+      });
+    }
+
     const hash = crypto
       .createHash('sha256')
       .update(randomStringGenerator())
