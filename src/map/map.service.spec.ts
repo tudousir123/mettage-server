@@ -195,6 +195,19 @@ describe('MapService', () => {
       );
     });
 
+    it('should pass the viewer to the spot visibility predicate', async () => {
+      db.query.mockResolvedValueOnce([]);
+
+      await expect(
+        service.listReviews(spotId, { limit: 20 }, 42),
+      ).rejects.toThrow(NotFoundException);
+
+      expect(db.query).toHaveBeenCalledWith(
+        expect.stringContaining('ownerId'),
+        [spotId, 42],
+      );
+    });
+
     it('should return summary, hydrated reviews with authorPet, and cursor pagination metadata', async () => {
       const createdAt1 = new Date('2026-12-04T09:00:00.000Z');
       const createdAt2 = new Date('2026-12-04T08:00:00.000Z');

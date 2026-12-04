@@ -15,8 +15,12 @@ import { UserEntity } from '../../users/infrastructure/persistence/relational/en
 import { EntityRelationalHelper } from '../../utils/relational-entity-helper';
 
 @Index('IDX_pet_spot_reviews_spot', ['spotId'])
-@Index('IDX_pet_spot_reviews_spot_created_at', ['spotId', 'createdAt'])
+@Index('IDX_pet_spot_reviews_spot_created', ['spotId', 'createdAt'])
 @Check('CHK_pet_spot_reviews_rating', '"rating" BETWEEN 1 AND 5')
+@Check(
+  'CHK_pet_spot_reviews_content_length',
+  'char_length("content") BETWEEN 1 AND 500',
+)
 @Entity({
   name: 'pet_spot_reviews',
 })

@@ -111,6 +111,14 @@ describe('Map spot review validation', () => {
     expect((await validate(dto)).length).toBeGreaterThan(0);
   });
 
+  it('should reject a review whose trimmed content exceeds the database limit', async () => {
+    const dto = plainToInstance(CreateSpotReviewDto, {
+      rating: 5,
+      content: ` ${'x'.repeat(501)} `,
+    });
+    expect((await validate(dto)).length).toBeGreaterThan(0);
+  });
+
   it('should apply default pagination limit for review queries', async () => {
     const query = plainToInstance(SpotReviewsQueryDto, {});
     expect(await validate(query)).toEqual([]);
