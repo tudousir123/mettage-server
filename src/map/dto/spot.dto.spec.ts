@@ -1,14 +1,20 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
+import { CreateSpotReviewDto, SpotReviewsQueryDto } from './spot-review.dto';
 import { CreateSpotDto, SpotQueryDto } from './spot.dto';
 
 describe('Map spot request validation', () => {
-  it('should accept boundary WGS-84 coordinates and bounded query defaults', async () => {
-    const query = plainToInstance(SpotQueryDto, { lat: '90', lng: '-180' });
+  it('should accept boundary WGS-84 coordinates, hotel category, and bounded query defaults', async () => {
+    const query = plainToInstance(SpotQueryDto, {
+      lat: '90',
+      lng: '-180',
+      category: 'hotel',
+    });
     expect(await validate(query)).toEqual([]);
     expect(query).toMatchObject({
       lat: 90,
       lng: -180,
+      category: 'hotel',
       radiusMeters: 5000,
       limit: 50,
     });
@@ -69,5 +75,45 @@ describe('Map spot request validation', () => {
       ...value,
     });
     expect((await validate(dto)).length).toBeGreaterThan(0);
+  });
+
+  it('should accept hotel category when creating a spot', async () => {
+    const dto = plainToInstance(CreateSpotDto, {
+      name: 'Kimpton Qiantan',
+      category: 'hotel',
+      latitude: 31.153,
+      longitude: 121.482,
+    });
+    expect(await validate(dto)).toEqual([]);
+  });
+});
+
+describe('Map spot review validation', () => {
+  it('should accept valid review creation payload and trim content', async () => {
+    const dto = plainToInstance(CreateSpotReviewDto, {
+      rating: 5,
+      content: '  草坪很大，对中型犬非常友好。  ',
+      authorPetId: 'f17d9f10-ec01-4000-8000-000000000099',
+    });
+    expect(await validate(dto)).toEqual([]);
+    expect(dto.content).toBe('草坪很大，对中型犬非常友好。');
+  });
+
+  it.each([
+    { rating: 0, content: 'ok' },
+    { rating: 6, content: 'ok' },
+    { rating: 4.5, content: 'ok' },
+    { rating: 5, content: '   ' },
+    { rating: 5, content: 'x'.repeat(501) },
+    { rating: 5, content: 'ok', authorPetId: 'not-a-uuid' },
+  ])('should reject invalid review payload %j', async (payload) => {
+    const dto = plainToInstance(CreateSpotReviewDto, payload);
+    expect((await validate(dto)).length).toBeGreaterThan(0);
+  });
+
+  it('should apply default pagination limit for review queries', async () => {
+    const query = plainToInstance(SpotReviewsQueryDto, {});
+    expect(await validate(query)).toEqual([]);
+    expect(query.limit).toBe(20);
   });
 });

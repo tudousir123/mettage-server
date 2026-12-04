@@ -189,3 +189,54 @@ export const REPRESENTATIVE_SPOTS: RepresentativeSpot[] = [
       'Freie Universität Berlin；https://www.vetmed.fu-berlin.de/en/einrichtungen/kliniken/we20/index.html',
   },
 ];
+
+/**
+ * Curated pet-friendly hotel starter spots added alongside the `hotel` category.
+ * Kept separate from REPRESENTATIVE_SPOTS so the initial migration snapshot stays immutable.
+ */
+export const HOTEL_REPRESENTATIVE_SPOTS: RepresentativeSpot[] = [
+  {
+    id: 'f17d9f10-ec01-4000-8000-000000000013',
+    name: '上海金普顿前滩酒店 Kimpton Qiantan Shanghai',
+    category: 'hotel',
+    latitude: 31.153,
+    longitude: 121.482,
+    address: '上海市浦东新区前滩大道199弄9号',
+    city: '上海',
+    petFriendlyNotes:
+      '宠物友好精品酒店，允许携宠入住并设有宠物友好楼层与户外草坪。坐标为区域近似位置，具体体重限制、清洁费及预约政策请在入住前向酒店确认。',
+    tags: [
+      'pet-friendly-hotel',
+      'dog-friendly',
+      'cat-friendly',
+      'approx-location',
+    ],
+    attribution: 'Mettage editorial starter list (curated)',
+  },
+  {
+    id: 'f17d9f10-ec01-4000-8000-000000000014',
+    name: '上海苏宁宝丽嘉酒店 Bellagio by MGM Shanghai',
+    category: 'hotel',
+    latitude: 31.244,
+    longitude: 121.487,
+    address: '上海市虹口区北苏州路188号',
+    city: '上海',
+    petFriendlyNotes:
+      '苏州河畔宠物友好酒店，提供携宠入住礼遇及宠物垫碗配套。坐标为区域近似位置，宠物房型数量、体重要求及费用请提前致电酒店确认。',
+    tags: ['pet-friendly-hotel', 'dog-friendly', 'approx-location'],
+    attribution: 'Mettage editorial starter list (curated)',
+  },
+  {
+    id: 'f17d9f10-ec01-4000-8000-000000000015',
+    name: '25hours Hotel Bikini Berlin',
+    category: 'hotel',
+    latitude: 52.505,
+    longitude: 13.337,
+    address: 'Budapester Str. 40, 10787 Berlin',
+    city: 'Berlin',
+    petFriendlyNotes:
+      'Dogs are welcome in guest rooms upon prior notice, near Tiergarten for walks. Approximate location; confirm current pet fees and room policies with the hotel.',
+    tags: ['pet-friendly-hotel', 'dog-friendly', 'approx-location'],
+    attribution: 'Mettage editorial starter list (curated)',
+  },
+];

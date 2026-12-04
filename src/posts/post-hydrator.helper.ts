@@ -20,6 +20,7 @@ export interface HydratedPetSummary {
   gender: string;
   avatarUrl: string | null;
   avatarColorHex: string;
+  todayMood: string | null;
 }
 
 export interface HydratedPost {
@@ -48,8 +49,9 @@ export function toPetSummary(pet: PetEntity): HydratedPetSummary {
     species: pet.species,
     breed: pet.breed,
     gender: pet.gender,
-    avatarUrl: pet.avatarUrl,
+    avatarUrl: pet.avatarUrl ?? null,
     avatarColorHex: pet.avatarColorHex,
+    todayMood: pet.todayMood ?? null,
   };
 }
 

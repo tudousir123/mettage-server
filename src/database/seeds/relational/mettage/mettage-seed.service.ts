@@ -5,6 +5,8 @@ import { Repository } from 'typeorm';
 import { CommentEntity } from '../../../../interactions/entities/comment.entity';
 import { PetFollowEntity } from '../../../../interactions/entities/pet-follow.entity';
 import { PostLikeEntity } from '../../../../interactions/entities/post-like.entity';
+import { HOTEL_REPRESENTATIVE_SPOTS } from '../../../../map/data/representative-spots';
+import { PetSpotCuratedEntity } from '../../../../map/entities/pet-spot-curated.entity';
 import {
   PetEntity,
   PetGender,
@@ -37,9 +39,13 @@ export class MettageSeedService {
     private readonly likeRepo: Repository<PostLikeEntity>,
     @InjectRepository(PetFollowEntity)
     private readonly followRepo: Repository<PetFollowEntity>,
+    @InjectRepository(PetSpotCuratedEntity)
+    private readonly curatedSpotRepo: Repository<PetSpotCuratedEntity>,
   ) {}
 
   async run(): Promise<void> {
+    await this.seedHotelSpots();
+
     const existing = await this.userRepo.findOne({
       where: { email: 'xiaoman@mettage.app' },
     });
@@ -293,5 +299,33 @@ export class MettageSeedService {
         targetPetId: mochi.id,
       }),
     ]);
+  }
+
+  private async seedHotelSpots(): Promise<void> {
+    for (const spot of HOTEL_REPRESENTATIVE_SPOTS) {
+      const existing = await this.curatedSpotRepo.findOne({
+        where: { id: spot.id },
+        select: ['id'],
+      });
+      if (existing) {
+        continue;
+      }
+      await this.curatedSpotRepo.save(
+        this.curatedSpotRepo.create({
+          id: spot.id,
+          name: spot.name,
+          category: spot.category,
+          latitude: spot.latitude,
+          longitude: spot.longitude,
+          address: spot.address,
+          city: spot.city,
+          petFriendlyNotes: spot.petFriendlyNotes,
+          tags: spot.tags,
+          attribution: spot.attribution,
+          ownerId: null,
+          status: 'approved',
+        }),
+      );
+    }
   }
 }

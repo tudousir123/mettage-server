@@ -22,6 +22,13 @@ export enum PetGender {
   FEMALE = 'female',
 }
 
+export enum PetSocialStatus {
+  FRIENDLY_ALL = 'friendly_all',
+  FRIENDLY_PEOPLE = 'friendly_people',
+  FRIENDLY_PETS = 'friendly_pets',
+  CAUTIOUS = 'cautious',
+}
+
 @Entity({ name: 'pet' })
 export class PetEntity {
   @PrimaryGeneratedColumn('uuid')
@@ -52,6 +59,21 @@ export class PetEntity {
 
   @Column({ type: 'text', default: '' })
   bio: string;
+
+  @Column({ type: 'jsonb', default: () => "'[]'::jsonb" })
+  tags: string[];
+
+  @Column({ type: 'varchar', length: 80, nullable: true })
+  personality: string | null;
+
+  @Column({ type: 'varchar', length: 32, nullable: true })
+  socialStatus: PetSocialStatus | null;
+
+  @Column({ type: 'varchar', length: 60, nullable: true })
+  todayMood: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  todayMoodUpdatedAt: Date | null;
 
   @Column({ type: 'varchar', length: 512, nullable: true })
   avatarUrl: string | null;

@@ -20,7 +20,7 @@ import { EntityRelationalHelper } from '../../utils/relational-entity-helper';
 )
 @Check(
   'CHK_pet_spots_curated_category',
-  "category IN ('park', 'cafe', 'hospital', 'shop')",
+  "category IN ('park', 'cafe', 'hospital', 'shop', 'hotel')",
 )
 @Index('IDX_pet_spots_curated_owner', ['ownerId', 'createdAt'])
 @Check('CHK_pet_spots_curated_status', "status IN ('pending', 'approved')")

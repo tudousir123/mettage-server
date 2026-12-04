@@ -1,16 +1,19 @@
 import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsDateString,
   IsEnum,
   IsNotEmpty,
   IsOptional,
   IsString,
+  IsUrl,
   IsUUID,
   Matches,
   MaxLength,
 } from 'class-validator';
 import { CursorPaginationQueryDto } from '../../common/dto/cursor-pagination.dto';
-import { PetGender, PetSpecies } from '../entities/pet.entity';
+import { PetGender, PetSocialStatus, PetSpecies } from '../entities/pet.entity';
 
 export class CreatePetDto {
   @ApiProperty({ example: 'Mochi', maxLength: 60 })
@@ -47,12 +50,57 @@ export class CreatePetDto {
   bio?: string;
 
   @ApiPropertyOptional({
+    type: [String],
+    example: ['贪吃', '爱晒太阳'],
+    maxItems: 10,
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  @MaxLength(24, { each: true })
+  tags?: string[];
+
+  @ApiPropertyOptional({ example: '粘人精', maxLength: 80, nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  personality?: string | null;
+
+  @ApiPropertyOptional({
+    enum: PetSocialStatus,
+    example: PetSocialStatus.FRIENDLY_ALL,
+    nullable: true,
+  })
+  @IsOptional()
+  @IsEnum(PetSocialStatus)
+  socialStatus?: PetSocialStatus | null;
+
+  @ApiPropertyOptional({
+    example: '开心晒太阳',
+    maxLength: 60,
+    nullable: true,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  todayMood?: string | null;
+
+  @ApiPropertyOptional({
     example: 'https://cdn.mettage.com/avatars/2026/11/mochi.jpg',
     nullable: true,
   })
   @IsOptional()
   @IsString()
   @MaxLength(512)
+  @IsUrl(
+    {
+      protocols: ['http', 'https'],
+      require_protocol: true,
+      require_tld: false,
+    },
+    { message: 'avatarUrl must be a valid http(s) URL' },
+  )
   avatarUrl?: string | null;
 
   @ApiPropertyOptional({ example: '#E97D3F', default: '#E97D3F' })

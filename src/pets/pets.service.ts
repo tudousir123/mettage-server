@@ -42,6 +42,7 @@ export class PetsService {
   ) {}
 
   async create(ownerId: number, dto: CreatePetDto): Promise<PetEntity> {
+    const todayMood = this.normalizeOptionalText(dto.todayMood);
     const pet = this.petRepo.create({
       ownerId,
       nickname: dto.nickname.trim(),
@@ -50,7 +51,12 @@ export class PetsService {
       gender: dto.gender ?? PetGender.UNSPECIFIED,
       birthday: dto.birthday ? new Date(dto.birthday) : null,
       bio: dto.bio?.trim() ?? '',
-      avatarUrl: dto.avatarUrl ?? null,
+      tags: this.normalizeTags(dto.tags),
+      personality: this.normalizeOptionalText(dto.personality),
+      socialStatus: dto.socialStatus ?? null,
+      todayMood,
+      todayMoodUpdatedAt: todayMood ? new Date() : null,
+      avatarUrl: dto.avatarUrl ? dto.avatarUrl.trim() : null,
       avatarColorHex: dto.avatarColorHex ?? '#E97D3F',
     });
     return this.petRepo.save(pet);
@@ -145,8 +151,22 @@ export class PetsService {
       if (dto.bio !== undefined) {
         pet.bio = dto.bio.trim();
       }
+      if (dto.tags !== undefined) {
+        pet.tags = this.normalizeTags(dto.tags);
+      }
+      if (dto.personality !== undefined) {
+        pet.personality = this.normalizeOptionalText(dto.personality);
+      }
+      if (dto.socialStatus !== undefined) {
+        pet.socialStatus = dto.socialStatus ?? null;
+      }
+      if (dto.todayMood !== undefined) {
+        const normalizedMood = this.normalizeOptionalText(dto.todayMood);
+        pet.todayMood = normalizedMood;
+        pet.todayMoodUpdatedAt = normalizedMood ? new Date() : null;
+      }
       if (dto.avatarUrl !== undefined) {
-        pet.avatarUrl = dto.avatarUrl;
+        pet.avatarUrl = dto.avatarUrl ? dto.avatarUrl.trim() : null;
       }
       if (dto.avatarColorHex !== undefined) {
         pet.avatarColorHex = dto.avatarColorHex;
@@ -236,5 +256,30 @@ export class PetsService {
       throw new ForbiddenException('You do not own this pet');
     }
     return pet;
+  }
+
+  private normalizeTags(tags?: string[]): string[] {
+    if (!tags?.length) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const raw of tags) {
+      const trimmed = raw.trim();
+      if (!trimmed || seen.has(trimmed)) {
+        continue;
+      }
+      seen.add(trimmed);
+      normalized.push(trimmed);
+    }
+    return normalized;
+  }
+
+  private normalizeOptionalText(value?: string | null): string | null {
+    if (value === null || value === undefined) {
+      return null;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
   }
 }

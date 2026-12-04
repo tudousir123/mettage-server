@@ -17,7 +17,7 @@ import { EntityRelationalHelper } from '../../utils/relational-entity-helper';
 )
 @Check(
   'CHK_pet_spots_osm_category',
-  "category IN ('park', 'cafe', 'hospital', 'shop')",
+  "category IN ('park', 'cafe', 'hospital', 'shop', 'hotel')",
 )
 @Entity({
   name: 'pet_spots_osm',

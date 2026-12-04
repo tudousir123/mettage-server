@@ -1,11 +1,47 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
+  NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { InjectRepository } from '@nestjs/typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import {
+  applyKeysetCursor,
+  buildCursorPage,
+} from '../common/utils/cursor-pagination';
+import { PetEntity } from '../pets/entities/pet.entity';
 import { PetSpotCuratedEntity } from './entities/pet-spot-curated.entity';
-import { CreateSpotDto, SpotQueryDto, SpotCategory } from './dto/spot.dto';
+import { PetSpotReviewEntity } from './entities/pet-spot-review.entity';
+import {
+  CreateSpotReviewDto,
+  SpotReviewsQueryDto,
+} from './dto/spot-review.dto';
+import { CreateSpotDto, SpotCategory, SpotQueryDto } from './dto/spot.dto';
+
+export interface SpotReviewSummary {
+  averageRating: number | null;
+  reviewCount: number;
+}
+
+export interface SpotReviewAuthorPet {
+  id: string;
+  nickname: string;
+  avatarUrl: string | null;
+  avatarColorHex: string;
+}
+
+export interface HydratedSpotReview {
+  id: string;
+  spotId: string;
+  authorUserId: number;
+  authorPetId: string | null;
+  authorPet: SpotReviewAuthorPet | null;
+  rating: number;
+  content: string;
+  createdAt: Date;
+}
 
 export interface PetSpotDto {
   id: string;
@@ -19,12 +55,20 @@ export interface PetSpotDto {
   petFriendlyNotes: string;
   tags: string[];
   attribution: string;
+  averageRating: number | null;
+  reviewCount: number;
   distanceMeters?: number;
 }
 
 @Injectable()
 export class MapService {
-  constructor(private readonly db: DataSource) {}
+  constructor(
+    private readonly db: DataSource,
+    @InjectRepository(PetSpotReviewEntity)
+    private readonly reviewRepo: Repository<PetSpotReviewEntity>,
+    @InjectRepository(PetEntity)
+    private readonly petRepo: Repository<PetEntity>,
+  ) {}
 
   async find(
     query: SpotQueryDto,
@@ -77,13 +121,30 @@ export class MapService {
       SELECT ${columns},'curated' AS source FROM pet_spots_curated WHERE ${curatedPredicate}
     ) spots ${predicates.length ? `WHERE ${predicates.join(' AND ')}` : ''}) nearby ${radiusPredicate}
     ORDER BY "distanceMeters" ASC NULLS LAST,city,name,id LIMIT ${bind(query.limit ?? 50)}`;
-    const rows: (Omit<PetSpotDto, 'distanceMeters'> & {
+    const rows: (Omit<
+      PetSpotDto,
+      'distanceMeters' | 'averageRating' | 'reviewCount'
+    > & {
       distanceMeters: number | null;
     })[] = await this.db.query(sql, args);
+
+    const summaryMap = await this.getReviewSummaryMap(
+      rows.map((row) => row.id),
+    );
+
     return {
-      items: rows.map(({ distanceMeters, ...spot }) =>
-        distanceMeters == null ? spot : { ...spot, distanceMeters },
-      ),
+      items: rows.map(({ distanceMeters, ...spot }) => {
+        const stats = summaryMap.get(spot.id) ?? {
+          averageRating: null,
+          reviewCount: 0,
+        };
+        const base: PetSpotDto = {
+          ...spot,
+          averageRating: stats.averageRating,
+          reviewCount: stats.reviewCount,
+        };
+        return distanceMeters == null ? base : { ...base, distanceMeters };
+      }),
     };
   }
 
@@ -132,7 +193,213 @@ export class MapService {
         attribution,
         source: 'curated',
         status: 'pending',
+        averageRating: null,
+        reviewCount: 0,
       };
     });
+  }
+
+  async listReviews(
+    spotId: string,
+    query: SpotReviewsQueryDto,
+    viewer?: number,
+  ): Promise<{
+    summary: SpotReviewSummary;
+    data: HydratedSpotReview[];
+    nextCursor: string | null;
+    hasMore: boolean;
+  }> {
+    await this.ensureSpotAccessible(spotId, viewer);
+
+    const limit = query.limit ?? 20;
+    const qb = this.reviewRepo
+      .createQueryBuilder('review')
+      .where('review.spotId = :spotId', { spotId })
+      .andWhere('review.deletedAt IS NULL');
+
+    applyKeysetCursor(qb, 'review', query.cursor, 'DESC');
+
+    const [rows, summary] = await Promise.all([
+      qb
+        .orderBy('review.createdAt', 'DESC')
+        .addOrderBy('review.id', 'DESC')
+        .take(limit + 1)
+        .getMany(),
+      this.getReviewSummary(spotId),
+    ]);
+
+    const page = buildCursorPage(rows, limit);
+    const petIds = Array.from(
+      new Set(
+        page.data
+          .map((review) => review.authorPetId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const pets = petIds.length
+      ? await this.petRepo.find({ where: { id: In(petIds) } })
+      : [];
+    const petMap = new Map<string, SpotReviewAuthorPet>();
+    for (const pet of pets) {
+      petMap.set(pet.id, this.toAuthorPet(pet));
+    }
+
+    return {
+      summary,
+      data: page.data.map((review) => ({
+        id: review.id,
+        spotId: review.spotId,
+        authorUserId: review.authorUserId,
+        authorPetId: review.authorPetId,
+        authorPet: review.authorPetId
+          ? (petMap.get(review.authorPetId) ?? null)
+          : null,
+        rating: review.rating,
+        content: review.content,
+        createdAt: review.createdAt,
+      })),
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+    };
+  }
+
+  async createReview(
+    spotId: string,
+    authorUserId: number,
+    dto: CreateSpotReviewDto,
+  ): Promise<{
+    review: HydratedSpotReview;
+    summary: SpotReviewSummary;
+  }> {
+    await this.ensureSpotAccessible(spotId, authorUserId);
+
+    let authorPet: SpotReviewAuthorPet | null = null;
+    if (dto.authorPetId) {
+      const pet = await this.petRepo.findOne({
+        where: { id: dto.authorPetId },
+      });
+      if (!pet) {
+        throw new NotFoundException('Pet not found');
+      }
+      if (pet.ownerId !== authorUserId) {
+        throw new ForbiddenException('You do not own this pet');
+      }
+      authorPet = this.toAuthorPet(pet);
+    }
+
+    return this.db.transaction(async (manager) => {
+      const users: { id: number }[] = await manager.query(
+        'SELECT id FROM "user" WHERE id=$1 AND "deletedAt" IS NULL FOR SHARE',
+        [authorUserId],
+      );
+      if (!users.length) throw new UnauthorizedException();
+
+      const reviewRepo = manager.getRepository(PetSpotReviewEntity);
+      const saved = await reviewRepo.save(
+        reviewRepo.create({
+          spotId,
+          authorUserId,
+          authorPetId: dto.authorPetId ?? null,
+          rating: dto.rating,
+          content: dto.content,
+        }),
+      );
+
+      const summary = await this.getReviewSummary(spotId, manager);
+
+      return {
+        review: {
+          id: saved.id,
+          spotId: saved.spotId,
+          authorUserId: saved.authorUserId,
+          authorPetId: saved.authorPetId,
+          authorPet,
+          rating: saved.rating,
+          content: saved.content,
+          createdAt: saved.createdAt,
+        },
+        summary,
+      };
+    });
+  }
+
+  private async ensureSpotAccessible(
+    spotId: string,
+    viewer?: number,
+  ): Promise<void> {
+    const rows: { id: string }[] = await this.db.query(
+      `SELECT id FROM pet_spots_osm WHERE id = $1
+       UNION ALL
+       SELECT id FROM pet_spots_curated WHERE id = $1 AND (status = 'approved' OR "ownerId" = $2)
+       LIMIT 1`,
+      [spotId, viewer ?? null],
+    );
+    if (!rows.length) {
+      throw new NotFoundException('Spot not found');
+    }
+  }
+
+  private async getReviewSummaryMap(
+    spotIds: string[],
+  ): Promise<Map<string, SpotReviewSummary>> {
+    const result = new Map<string, SpotReviewSummary>();
+    if (!spotIds.length) {
+      return result;
+    }
+    const rows: {
+      spotId: string;
+      averageRating: number | string | null;
+      reviewCount: number | string;
+    }[] = await this.db.query(
+      `SELECT "spotId",
+              ROUND(AVG(rating)::numeric, 1)::double precision AS "averageRating",
+              COUNT(*)::int AS "reviewCount"
+       FROM pet_spot_reviews
+       WHERE "spotId" = ANY($1::uuid[]) AND "deletedAt" IS NULL
+       GROUP BY "spotId"`,
+      [spotIds],
+    );
+    for (const row of rows) {
+      const reviewCount = Number(row.reviewCount) || 0;
+      const averageRating =
+        reviewCount > 0 && row.averageRating != null
+          ? Number(row.averageRating)
+          : null;
+      result.set(row.spotId, { averageRating, reviewCount });
+    }
+    return result;
+  }
+
+  private async getReviewSummary(
+    spotId: string,
+    manager?: EntityManager,
+  ): Promise<SpotReviewSummary> {
+    const executor = manager ?? this.db;
+    const rows: {
+      averageRating: number | string | null;
+      reviewCount: number | string;
+    }[] = await executor.query(
+      `SELECT ROUND(AVG(rating)::numeric, 1)::double precision AS "averageRating",
+              COUNT(*)::int AS "reviewCount"
+       FROM pet_spot_reviews
+       WHERE "spotId" = $1 AND "deletedAt" IS NULL`,
+      [spotId],
+    );
+    const row = rows[0];
+    const reviewCount = row ? Number(row.reviewCount) || 0 : 0;
+    const averageRating =
+      reviewCount > 0 && row?.averageRating != null
+        ? Number(row.averageRating)
+        : null;
+    return { averageRating, reviewCount };
+  }
+
+  private toAuthorPet(pet: PetEntity): SpotReviewAuthorPet {
+    return {
+      id: pet.id,
+      nickname: pet.nickname,
+      avatarUrl: pet.avatarUrl,
+      avatarColorHex: pet.avatarColorHex,
+    };
   }
 }

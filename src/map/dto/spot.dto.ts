@@ -14,7 +14,13 @@ import {
   MinLength,
 } from 'class-validator';
 
-export const SPOT_CATEGORIES = ['park', 'cafe', 'hospital', 'shop'] as const;
+export const SPOT_CATEGORIES = [
+  'park',
+  'cafe',
+  'hospital',
+  'shop',
+  'hotel',
+] as const;
 export type SpotCategory = (typeof SPOT_CATEGORIES)[number];
 const queryNumber = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value.trim()
